@@ -29,4 +29,6 @@ dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     // OpenCV 5 Java bindings with ArUco-capable objdetect module. Pixel (arm64-v8a) supported.
     implementation("dev.ffmpegkit-maintained:opencv-contrib-android:5.0.0")
+    // WebSocket link to the Raspberry Pi (PHONE_PI_INTERFACE.md).
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }

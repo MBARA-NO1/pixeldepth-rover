@@ -3,6 +3,7 @@ package jp.chaoscorp.pixeldepth
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -16,7 +17,9 @@ import android.os.Bundle
 import android.os.Environment
 import android.view.Gravity
 import android.view.MotionEvent
+import android.text.InputType
 import android.widget.Button
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -57,6 +60,12 @@ class MainActivity : Activity() {
     private lateinit var geoRecorder: GeoEnvironmentRecorder
     private var latestGeoFiles: GeoRecordingFiles? = null
     private var geoStopping = false
+    private lateinit var piButton: Button
+    private lateinit var piText: TextView
+    private lateinit var compassTracker: CompassTracker
+    private lateinit var piLink: PiLink
+    /** User's choice, persisted; the link itself runs only while the activity is resumed. */
+    private var piWanted = false
 
     private var arSession: Session? = null
     private var installRequested = false
@@ -78,6 +87,10 @@ class MainActivity : Activity() {
 
         override fun onRendererError(message: String) {
             handleRendererError(message)
+        }
+
+        override fun onLinkSample(sample: LinkSample) {
+            if (::piLink.isInitialized) piLink.submit(sample)
         }
     }
 
@@ -154,6 +167,10 @@ class MainActivity : Activity() {
             setPadding(0, dp(6), 0, 0)
         }
         header.addView(geoText)
+        piText = text("Pi連携: OFF", 12f, 0xFFC9A8FF.toInt(), true).apply {
+            setPadding(0, dp(4), 0, 0)
+        }
+        header.addView(piText)
         arucoText = text(if (renderer.arucoAvailable) "ArUco: OpenCV初期化完了 · DICT_7X7_1000" else "ArUco: OpenCV初期化失敗 (Depth測距は継続)", 12f, 0xFFFFD180.toInt(), true).apply {
             setPadding(0, dp(7), 0, dp(1))
         }
@@ -223,7 +240,23 @@ class MainActivity : Activity() {
             setOnClickListener { toggleGeoRecording() }
         }
         updateGeoButton()
-        footer.addView(geoButton, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(8) })
+        compassTracker = CompassTracker(this)
+        piLink = PiLink(compassTracker, appVersionName())
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        piWanted = prefs.getBoolean(PREF_PI_ENABLED, false)
+        piButton = Button(this).apply {
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            setOnClickListener { togglePiLink() }
+            setOnLongClickListener { showPiUrlDialog(); true }
+        }
+        updatePiButton()
+        // GPS log and Pi link share one row so the footer height (and the mini-map margin) is unchanged.
+        val toggleRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        toggleRow.addView(geoButton, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(4) })
+        toggleRow.addView(piButton, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginStart = dp(4) })
+        footer.addView(toggleRow, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(8) })
         val footerParams = FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM)
         footerParams.setMargins(dp(14), 0, dp(14), dp(20))
         root.addView(footer, footerParams)
@@ -348,6 +381,7 @@ class MainActivity : Activity() {
             current.resume()
             glView.queueEvent { renderer.attachSession(current) }
             glView.onResume()
+            if (piWanted) startPiLink()
             statusText.text = "ARCore VIO開始 · 床推定を待機中"
         } catch (e: Exception) {
             statusText.text = "起動エラー: ${e.message ?: e.javaClass.simpleName}"
@@ -369,6 +403,8 @@ class MainActivity : Activity() {
         }
         // No foreground service: sensors and GPS stop when the app leaves the screen, so finish the log.
         if (::geoRecorder.isInitialized && geoRecorder.isActive) stopGeoRecording("アプリが中断されたためGPS/コンパス記録を保存しました")
+        // ARCore stops while paused, so the Pi sees a disconnect; the link restarts on resume if still wanted.
+        if (::piLink.isInitialized) stopPiLink()
         if (::glView.isInitialized) glView.onPause()
         arSession?.pause()
         super.onPause()
@@ -490,12 +526,78 @@ class MainActivity : Activity() {
         val active = geoRecorder.isActive
         geoButton.isEnabled = !geoStopping
         geoButton.text = when {
-            geoStopping -> "GPS/コンパス記録を保存中..."
-            active -> "◉ GPS/コンパス記録: ON (タップで停止)"
-            else -> "○ GPS/コンパス記録: OFF (タップで開始)"
+            geoStopping -> "GPS記録を保存中..."
+            active -> "◉ GPS/方位記録 ON"
+            else -> "○ GPS/方位記録 OFF"
         }
         geoButton.background = roundedPanel(if (active) 0xFF2F7A4E.toInt() else 0xFF34434B.toInt(), dp(12).toFloat())
     }
+
+    private fun piUrl(): String = getSharedPreferences(PREFS, MODE_PRIVATE).getString(PREF_PI_URL, null) ?: PiLink.DEFAULT_URL
+
+    private fun startPiLink() {
+        compassTracker.start(hasLocationPermission())
+        piLink.start(piUrl())
+        updatePiButton()
+    }
+
+    private fun stopPiLink() {
+        piLink.stop()
+        compassTracker.stop()
+        updatePiButton()
+    }
+
+    private fun togglePiLink() {
+        piWanted = !piWanted
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(PREF_PI_ENABLED, piWanted).apply()
+        if (piWanted) {
+            startPiLink()
+            statusText.text = "Pi連携を開始: ${piUrl()} · 長押しで接続先を変更"
+        } else {
+            stopPiLink()
+            statusText.text = "Pi連携を停止しました"
+        }
+        piText.text = piLink.statusLine()
+    }
+
+    private fun showPiUrlDialog() {
+        val input = EditText(this).apply {
+            setText(piUrl())
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setSelectAllOnFocus(true)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Piの接続先 (WebSocket URL)")
+            .setMessage("例: ${PiLink.DEFAULT_URL}")
+            .setView(input)
+            .setPositiveButton("保存") { _, _ ->
+                val url = input.text.toString().trim()
+                if (!url.startsWith("ws://") && !url.startsWith("wss://")) {
+                    statusText.text = "URLは ws:// で始めてください"
+                    return@setPositiveButton
+                }
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(PREF_PI_URL, url).apply()
+                if (piLink.enabled) piLink.start(url)
+                statusText.text = "Piの接続先を $url に設定しました"
+            }
+            .setNeutralButton("既定値に戻す") { _, _ ->
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove(PREF_PI_URL).apply()
+                if (piLink.enabled) piLink.start(PiLink.DEFAULT_URL)
+                statusText.text = "Piの接続先を既定値 ${PiLink.DEFAULT_URL} に戻しました"
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    private fun updatePiButton() {
+        val on = piWanted
+        piButton.text = if (on) "◉ Pi連携 ON" else "○ Pi連携 OFF"
+        piButton.background = roundedPanel(if (on) 0xFF5B3F8C.toInt() else 0xFF34434B.toInt(), dp(12).toFloat())
+    }
+
+    private fun appVersionName(): String = try {
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
+    } catch (_: Exception) { "?" }
 
     private fun shareableFiles(): List<File> {
         val result = ArrayList<File>()
@@ -533,6 +635,7 @@ class MainActivity : Activity() {
                 geoRecorder.submitMetrics(metrics)
                 geoText.text = geoRecorder.statusLine()
             }
+            piText.text = piLink.statusLine()
             val distance = metrics.distanceMeters
             distanceText.text = if (distance != null) String.format(Locale.JAPAN, "%.3f m", distance) else "--.-- m"
             val deviation = metrics.deviationMeters
@@ -653,5 +756,8 @@ class MainActivity : Activity() {
     companion object {
         private const val CAMERA_PERMISSION_REQUEST = 4102
         private const val LOCATION_PERMISSION_REQUEST = 4103
+        private const val PREFS = "pixeldepth"
+        private const val PREF_PI_ENABLED = "pi_link_enabled"
+        private const val PREF_PI_URL = "pi_link_url"
     }
 }

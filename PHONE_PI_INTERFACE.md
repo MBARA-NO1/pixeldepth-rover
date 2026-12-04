@@ -1,9 +1,9 @@
-# スマホ ⇔ Raspberry Pi インターフェース仕様（初案 v0.1）
+# スマホ ⇔ Raspberry Pi インターフェース仕様（v0.2）
 
 Pixel 6a アプリ（Android 側セッション）と Raspberry Pi 5（ROS 2 Jazzy 側セッション）の取り決めです。
 **両セッションはこのファイルだけを共通の前提とします。** 変更したらバージョンを上げ、末尾の変更履歴に書いてください。
 
-- 状態: 初案（未実装）
+- 状態: Android 側は実装済み（`PiLink.kt`、実機での通信確認はまだ）。Pi 側は未実装
 - 対象: Pixel 6a アプリ（ARCore Depth / ArUco / 床障害物マップ）、Pi 5（Ubuntu 24.04、ROS 2 Jazzy、simpleRTK2B = u-blox ZED-F9P）
 - 利用環境: 屋外の砂地。スマホは地面から約 0.40 m の高さに固定
 
@@ -35,7 +35,9 @@ Pixel 6a アプリ（Android 側セッション）と Raspberry Pi 5（ROS 2 Jaz
 - **相手の生存確認:** スマホは最低 1 Hz で `pose` を送る。Pi は 3 秒受信がなければ「スマホ切断」と判断する
 - **前方互換:** 受信側は、知らないフィールドや `type` を無視する（エラーにしない）
 
-> Android 側の注意: 平文の `ws://` を使うので、`INTERNET` 権限と、ネットワークセキュリティ設定での cleartext 許可（Pi の IP に限定）が必要です。
+> Android 側: 平文の `ws://` を使うため、`INTERNET` 権限と、ネットワークセキュリティ設定での cleartext 許可を入れています。Pi のアドレスが未確定でアプリから変更できるため、今は全ホストで許可しています（このアプリは Pi 以外と通信しない）。アドレスが決まったら、そのホストだけに絞ります。
+>
+> アプリでの操作: 画面下の「Pi連携」をタップで ON/OFF、長押しで接続先 URL を変更（設定は保存される）。アプリが画面から外れると切断し、戻ると再接続します。
 
 ---
 
@@ -64,10 +66,12 @@ Pixel 6a アプリ（Android 側セッション）と Raspberry Pi 5（ROS 2 Jaz
 | `seq` | 送信側の通し番号。接続ごとに 0 から始める |
 | `t_unix_ms` | 観測時刻（スマホの `System.currentTimeMillis()`） |
 | `t_mono_ns` | 観測時刻（スマホの `SystemClock.elapsedRealtimeNanos()`）。時刻同期（5章）にはこちらを使う |
+| `arcore_ts_ns` | （`pose` のみ）ARCore のフレームのタイムスタンプ。参考値で、時刻同期には使わない |
 | `map_epoch` | ローカル地図の世代番号。原点が変わったら（ARCore セッションの再開、マップのリセット）1 増やす |
 
-**観測時刻とは:** 元になった深度フレームやカメラ画像を取得した時刻のことで、送信時刻ではありません。
-ARCore のタイムスタンプは時計の基準が端末によって異なる可能性があります。Android 側で `elapsedRealtimeNanos` 基準に換算できるか実機で確認し、できない場合は取得直後の `elapsedRealtimeNanos` で代用します。
+**観測時刻とは:** 元になった ARCore フレームの時刻のことで、送信時刻ではありません。
+ARCore のフレームのタイムスタンプは時計の基準が規定されていないため、v0.2 では **`Session.update()` が返った直後の `elapsedRealtimeNanos()`** を観測時刻としています。実際の撮影時刻より数十 ms 遅れる可能性があります。必要なら、Pi 側で一定の遅れとして補正します。
+`obstacles` と `markers` の観測時刻は、その地図スナップショットを作ったフレームの時刻です。
 
 ---
 
@@ -89,10 +93,11 @@ ARCore のタイムスタンプは時計の基準が端末によって異なる�
 }
 ```
 
-### 4.2 `pose`（スマホ → Pi、10 Hz）
+### 4.2 `pose`（スマホ → Pi、約 10 Hz）
 ```json
 {
   "v": 1, "type": "pose", "seq": 101, "t_unix_ms": 0, "t_mono_ns": 0, "map_epoch": 0,
+  "arcore_ts_ns": 0,
   "tracking": true,
   "local": { "x_m": 0.12, "forward_m": 3.40, "height_m": 0.40, "yaw_deg": 12.5 },
   "compass": {
@@ -103,13 +108,15 @@ ARCore のタイムスタンプは時計の基準が端末によって異なる�
     "status": 3,
     "pitch_deg": -15.0
   },
-  "ground": { "fit_valid": true, "camera_height_m": 0.41, "slope_deg": 1.2, "fit_age_ms": 120 }
+  "ground": { "fit_valid": true, "camera_height_m": 0.41, "slope_deg": 1.2, "fit_age_ms": 120, "source": "RANSAC" }
 }
 ```
+- `tracking` が false のときは `local` と `ground` が `null` になる
 - `local`: `LocalCameraPose` そのもの。`yaw_deg` は、ローカル地図の前方向に対するカメラ視線の水平方位（時計回りが正）
 - `compass`: **カメラの視線方向**の方位（`GeoEnvironmentRecorder` と同じ定義）。`status` は Android の `SENSOR_STATUS_*`（0〜3）。コンパスが使えないときは `compass: null`
-- 偏角の補正（磁北→真北）にはスマホ側の位置が必要なので、スマホ側で補正できなければ `true_heading_deg: null` とし、Pi 側が RTK の位置から計算する
-- `ground`: `GroundEstimate` から抜粋
+- 偏角の補正（磁北→真北）にはスマホ側の位置が必要です。スマホは位置権限があれば端末の最終位置で偏角を計算し、なければ `declination_deg` と `true_heading_deg` を `null` にします。その場合は Pi 側が RTK の位置から計算します
+- コンパスは `CompassTracker`（`GeoEnvironmentRecorder` と同じ定義のカメラ視線方位）から取り、GPS 記録ボタンの ON/OFF とは関係なく動く
+- `ground`: `GroundEstimate` から抜粋。`source` は床推定の方法（表示用の文字列）
 
 ### 4.3 `obstacles`（スマホ → Pi、2 Hz）
 ```json
@@ -125,6 +132,7 @@ ARCore のタイムスタンプは時計の基準が端末によって異なる�
 - `items` は `OccupancyMapSnapshot.obstacles`（`GroundObstacle`）そのもの。座標は**ローカル地図座標**
 - **注意:** スマホ側の障害物 `id` はスナップショットごとに距離順で振り直されるため、同じ物体でも ID が変わります。そのため送信しません。同じ物体かどうかの判定（クラスタリング）は Pi 側で行います
 - `camera` は、このスナップショットを作った時点でのカメラ位置（`pose` との対応づけを不要にするため）
+- 新しいスナップショットができたときだけ送る（最大 2 Hz）。障害物が 0 個でも `items: []` で送る（その範囲に障害物がないという情報になる）
 
 ### 4.4 `markers`（スマホ → Pi、2 Hz、ArUco が1つ以上登録されているとき）
 ```json
@@ -144,6 +152,8 @@ ARCore のタイムスタンプは時計の基準が端末によって異なる�
 ```json
 { "v": 1, "type": "map_reset", "seq": 0, "t_unix_ms": 0, "t_mono_ns": 0, "map_epoch": 4, "reason": "arcore_session_resumed" }
 ```
+- 送信のきっかけ: 地図リセットボタン（`map_reset_by_user`）、アプリが画面に戻ったときの ARCore セッション再開（`arcore_session_resumed`）
+- 接続直後は `hello` の `map_epoch` が現在の世代を表すので、`map_reset` は送らない
 - これを受けたら、Pi は新しい `map_epoch` について、ローカル地図から世界座標への変換を推定し直す
 - それまでに確定した障害物やマーカーの地図（緯度経度）は Pi 側にそのまま残す
 
@@ -152,7 +162,8 @@ ARCore のタイムスタンプは時計の基準が端末によって異なる�
 { "v": 1, "type": "time_sync_req", "id": 9, "pi_t1_ns": 1764835200123000000 }
 { "v": 1, "type": "time_sync_resp", "id": 9, "pi_t1_ns": 1764835200123000000, "phone_mono_ns": 987654321000, "phone_unix_ms": 1764835200130 }
 ```
-- Pi が 1 Hz で送り、スマホは受信後すぐに返す
+- Pi が 1 Hz で送り、スマホは受信後すぐに返す。`phone_mono_ns` はスマホが受信した瞬間の値
+- `id` と `pi_t1_ns` はそのまま返すので、Pi 側は自分の時計の値をそのまま入れてよい
 
 ### 4.7 `pi_status`（Pi → スマホ、1 Hz、任意）
 ```json
@@ -219,12 +230,16 @@ ARCore のタイムスタンプは時計の基準が端末によって異なる�
 
 ## 8. スマホ側の改修項目（Android セッション向け）
 
-1. `PiLink.kt` を新設する（OkHttp の WebSocket、自動再接続、送信キュー。キューがあふれたら古い `pose` から捨てる）
-2. `AndroidManifest.xml` に `INTERNET` 権限を追加し、ネットワークセキュリティ設定で Pi の IP に限って cleartext を許可する
-3. `MainActivity` のメトリクス更新（今 `geoRecorder.submitMetrics` を呼んでいる箇所）から `pose` / `obstacles` / `markers` を組み立てる
-4. コンパスの値を `GeoEnvironmentRecorder` から取り出せるようにする（または小さなクラスに分ける）
-5. `OccupancyGridMapper.reset()` と ARCore セッション再開のときに `map_epoch` を増やして `map_reset` を送る
-6. 画面に Pi との接続状態と `pi_status` を表示する。Pi の IP を設定できるようにする
+- [x] `PiLink.kt`（OkHttp 4.12 の WebSocket、1→10 秒の自動再接続、2 秒ごとの ping で切断検知）。送信キューが 256 KB を超えたら `pose` を捨てる（障害物とマーカーは捨てない）
+- [x] `INTERNET` 権限と `network_security_config.xml`（2章の注記を参照）
+- [x] `DistanceRenderer` が GL スレッドから約 10 Hz で `LinkSample` を渡す（`onLinkSample`）
+- [x] `CompassTracker.kt`（Pi 連携用のコンパス。記録機能からは独立）
+- [x] `map_epoch`（地図リセットと ARCore セッション再開で増やす）と `map_reset`
+- [x] 画面に接続状態と `pi_status` を表示。「Pi連携」ボタン（長押しで URL 設定）
+- [ ] 実機で `tools/fake_pi_server.py` と通信テスト
+- [ ] Pi のアドレスが決まったら cleartext の許可をそのホストに絞る
+
+**Pi なしでのテスト:** `pip install websockets` を入れて `python tools/fake_pi_server.py` を PC で起動し、アプリの接続先を `ws://<PC の IP>:8765/phone` にします。受信したメッセージ、送信レート、時刻のずれが表示されます。
 
 ## 9. Pi 側の作業項目（Pi セッション向け）
 
@@ -259,4 +274,5 @@ mkdir -p ~/ros2_ws/src && ln -s ~/pixeldepth-rover/pi/ros2_ws/src/* ~/ros2_ws/sr
 ---
 
 ## 変更履歴
+- v0.2（2026-12-04）: Android 側の実装に合わせて更新。`t_mono_ns` の定義（`Session.update()` 直後の時刻）、`pose.arcore_ts_ns` と `ground.source` の追加、cleartext 許可の範囲、`map_reset` を送るきっかけ、テスト用サーバー `tools/fake_pi_server.py`
 - v0.1（2026-12-04）: 初案。既存コード（`OccupancyGridMapper`、`ArucoVerifier`、`GeoEnvironmentRecorder`）の出力をもとに作成

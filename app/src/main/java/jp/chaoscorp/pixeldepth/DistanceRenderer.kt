@@ -50,7 +50,27 @@ internal interface DistanceRendererListener {
     fun onRecordingStarted()
     fun onRecordingFinished(files: RecordingFiles)
     fun onRendererError(message: String)
+    /** Called on the GL thread at about [DistanceRenderer.LINK_SAMPLE_INTERVAL_MS]. Must not block. */
+    fun onLinkSample(sample: LinkSample) {}
 }
+
+/**
+ * State for the phone→Pi link (PHONE_PI_INTERFACE.md). Times are taken right after Session.update():
+ * ARCore's frame timestamp has an unspecified time base, so it is only passed along for reference.
+ */
+internal data class LinkSample(
+    val monoNs: Long,
+    val unixMs: Long,
+    val arcoreTimestampNs: Long,
+    val mapEpoch: Int,
+    val mapEpochReason: String,
+    val tracking: Boolean,
+    val pose: LocalCameraPose?,
+    val ground: GroundEstimate?,
+    val snapshot: OccupancyMapSnapshot?,
+    val snapshotMonoNs: Long,
+    val snapshotUnixMs: Long
+)
 
 private data class RawDepthSample(
     val rangeMeters: Float, val meanConfidence: Float, val validPixels: Int,
@@ -155,7 +175,18 @@ internal class DistanceRenderer(private val listener: DistanceRendererListener) 
     private var lastSnapshotMs = 0L
     private var lastErrorReportMs = 0L
 
+    // Local map generation for the Pi link: bumped whenever the map origin may have changed.
+    @Volatile private var mapEpoch = 0
+    @Volatile private var mapEpochReason = "start"
+    private var lastLinkSampleMs = 0L
+    private var latestSnapshotMonoNs = 0L
+    private var latestSnapshotUnixMs = 0L
+
+    private fun bumpMapEpoch(reason: String) { mapEpochReason = reason; mapEpoch++ }
+
     fun attachSession(newSession: Session) {
+        // ARCore may not restore the same world origin after pause/resume, so the Pi re-aligns.
+        if (session != null) bumpMapEpoch("arcore_session_resumed")
         session = newSession
         if (background.textureId != 0) background.attachSession(newSession)
         if (viewWidth > 1 && viewHeight > 1) newSession.setDisplayGeometry(displayRotation, viewWidth, viewHeight)
@@ -178,6 +209,7 @@ internal class DistanceRenderer(private val listener: DistanceRendererListener) 
     /** GL thread only. */
     fun resetOccupancyMap() {
         occupancyMapper.reset(); pointCloudProcessor.reset(); lastAcceptedDepthTimestamp = Long.MIN_VALUE; latestSnapshot = null
+        bumpMapEpoch("map_reset_by_user")
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -193,7 +225,9 @@ internal class DistanceRenderer(private val listener: DistanceRendererListener) 
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
         val activeSession = session ?: return
         try {
-            val frame = activeSession.update(); background.draw(frame)
+            val frame = activeSession.update()
+            val frameMonoNs = SystemClock.elapsedRealtimeNanos(); val frameUnixMs = System.currentTimeMillis()
+            background.draw(frame)
             val nowMs = SystemClock.elapsedRealtime()
             val tracking = frame.camera.trackingState == TrackingState.TRACKING
             // Raw Depth is acquired once per frame and shared by every sampler below.
@@ -206,6 +240,7 @@ internal class DistanceRenderer(private val listener: DistanceRendererListener) 
                 if (nowMs - lastSnapshotMs >= SNAPSHOT_INTERVAL_MS) {
                     lastSnapshotMs = nowMs
                     latestSnapshot = occupancyMapper.getSnapshot()
+                    latestSnapshotMonoNs = frameMonoNs; latestSnapshotUnixMs = frameUnixMs
                     if (isRecording && nowMs - lastObstacleExportMs >= OBSTACLE_EXPORT_INTERVAL_MS) {
                         lastObstacleExportMs = nowMs; appendObstacleRows(frame.timestamp, latestSnapshot!!)
                     }
@@ -341,6 +376,16 @@ internal class DistanceRenderer(private val listener: DistanceRendererListener) 
             )
             if (isRecording && frame.timestamp > 0L) { appendCsvRow(frame.timestamp, metrics); appendPointCloudCsv(frame.timestamp, pointCloudFrame); appendTrajectoryRow(frame.timestamp, frame.camera.pose, metrics) }
             if (nowMs - lastUiUpdateMs >= 120L) { lastUiUpdateMs = nowMs; listener.onMetrics(metrics) }
+            if (nowMs - lastLinkSampleMs >= LINK_SAMPLE_INTERVAL_MS) {
+                lastLinkSampleMs = nowMs
+                listener.onLinkSample(LinkSample(
+                    monoNs = frameMonoNs, unixMs = frameUnixMs, arcoreTimestampNs = frame.timestamp,
+                    mapEpoch = mapEpoch, mapEpochReason = mapEpochReason, tracking = tracking,
+                    pose = localPose, ground = if (tracking) occupancyMapper.groundEstimate(nowMs) else null,
+                    snapshot = if (tracking) latestSnapshot else null,
+                    snapshotMonoNs = latestSnapshotMonoNs, snapshotUnixMs = latestSnapshotUnixMs
+                ))
+            }
         } catch (e: CameraNotAvailableException) {
             listener.onRendererError("カメラを利用できません。ほかのカメラアプリを終了してください。")
         } catch (e: Exception) {
@@ -812,6 +857,8 @@ internal class DistanceRenderer(private val listener: DistanceRendererListener) 
     companion object {
         private const val TAG = "DistanceRenderer"
         private const val SNAPSHOT_INTERVAL_MS = 120L
+        /** Pose rate of the Pi link (10 Hz). */
+        const val LINK_SAMPLE_INTERVAL_MS = 100L
         private const val OBSTACLE_EXPORT_INTERVAL_MS = 500L
         private const val MIN_RAW_CONFIDENCE = 96
         private const val MIN_STRICT_PIXELS = 3

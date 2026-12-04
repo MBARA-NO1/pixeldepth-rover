@@ -113,7 +113,10 @@ internal data class OccupancyMapSnapshot(
     val markers: List<MarkerLandmark>,
     val minX: Float,
     val maxForward: Float,
-    val cellSizeMeters: Float
+    val cellSizeMeters: Float,
+    /** Camera position in the map frame when the snapshot was taken (not clipped to the grid). */
+    val cameraXMeters: Float = 0f,
+    val cameraForwardMeters: Float = 0f
 )
 
 /** Position expressed in the map's gravity-aligned frame. */
@@ -558,7 +561,8 @@ internal class OccupancyGridMapper(
             groundSource = groundSource, obstacles = clusterObstacles(mapX, mapForward, yaw),
             ground = groundEstimate(),
             markers = markerSnapshot(mapX, mapForward, yaw, SystemClock.elapsedRealtime()),
-            minX = minX, maxForward = maxForward, cellSizeMeters = cellSizeMeters
+            minX = minX, maxForward = maxForward, cellSizeMeters = cellSizeMeters,
+            cameraXMeters = mapX, cameraForwardMeters = mapForward
         )
     }
 
