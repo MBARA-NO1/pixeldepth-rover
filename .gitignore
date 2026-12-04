@@ -1,0 +1,14 @@
+.gradle/
+.idea/
+**/build/
+local.properties
+*.iml
+.DS_Store
+.kotlin/
+# 手作業のバックアップ（git 履歴で代替）
+backup_*/
+# Pi 側 ROS 2 のビルド成果物
+pi/**/build/
+pi/**/install/
+pi/**/log/
+__pycache__/

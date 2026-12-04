@@ -1,0 +1,251 @@
+# スマホ ⇔ Raspberry Pi インターフェース仕様（初案 v0.1）
+
+Pixel 6a アプリ（Android 側セッション）と Raspberry Pi 5（ROS 2 Jazzy 側セッション）の取り決めです。
+**両セッションはこのファイルだけを共通の前提とします。** 変更したらバージョンを上げ、末尾の変更履歴に書いてください。
+
+- 状態: 初案（未実装）
+- 対象: Pixel 6a アプリ（ARCore Depth / ArUco / 床障害物マップ）、Pi 5（Ubuntu 24.04、ROS 2 Jazzy、simpleRTK2B = u-blox ZED-F9P）
+- 利用環境: 屋外の砂地。スマホは地面から約 0.40 m の高さに固定
+
+---
+
+## 1. 役割分担
+
+| 担当 | スマホ | Pi |
+|---|---|---|
+| 深度、床推定、障害物検出 | ○ | |
+| ArUco 検出と、ローカル地図への登録 | ○ | |
+| ローカル座標の自己位置（ARCore VIO） | ○ | |
+| 方位（初期段階） | ○ スマホのコンパスを送る | 受け取って使う |
+| 方位（後期） | | ○ 6軸コンパスモジュール、または RTK 軌跡との合わせ込み |
+| RTK 測位と補正データ（NTRIP） | | ○ |
+| 緯度経度への変換と、地図の統合・保存 | | ○ |
+
+**方針:** スマホは「ローカル座標系での観測」だけを送ります。緯度経度への変換（ジオリファレンス）は Pi 側に集約します。
+スマホ側の GPS 処理（`GeoEnvironmentRecorder`）は単体での記録用として残しますが、この仕様では使いません。
+
+---
+
+## 2. 通信
+
+- **方式:** WebSocket、テキストフレーム、1メッセージ = 1 JSON オブジェクト（UTF-8）
+- **サーバ:** Pi 側の ROS 2 ノード `phone_bridge`
+- **URL:** `ws://192.168.4.1:8765/phone`（Pi 5 を Wi-Fi アクセスポイントにした場合。IP はアプリの設定で変更可能にする）
+- **クライアント:** スマホ。切断されたら 1 → 2 → 4 秒…（最大 10 秒）の間隔で自動再接続する
+- **相手の生存確認:** スマホは最低 1 Hz で `pose` を送る。Pi は 3 秒受信がなければ「スマホ切断」と判断する
+- **前方互換:** 受信側は、知らないフィールドや `type` を無視する（エラーにしない）
+
+> Android 側の注意: 平文の `ws://` を使うので、`INTERNET` 権限と、ネットワークセキュリティ設定での cleartext 許可（Pi の IP に限定）が必要です。
+
+---
+
+## 3. 共通ルール
+
+### 3.1 単位と表記
+- 長さは m、角度は **度**、時刻は下記の通り
+- 方位と yaw は **上から見て時計回りを正**（コンパスの方位と同じ向き）
+- 値がない場合は `null`。フィールドを省略しない
+
+### 3.2 全メッセージ共通のフィールド
+```json
+{
+  "v": 1,
+  "type": "pose",
+  "seq": 1234,
+  "t_unix_ms": 1764835200123,
+  "t_mono_ns": 987654321000,
+  "map_epoch": 3
+}
+```
+| フィールド | 意味 |
+|---|---|
+| `v` | プロトコルのバージョン（この案では 1） |
+| `type` | メッセージの種類（4章） |
+| `seq` | 送信側の通し番号。接続ごとに 0 から始める |
+| `t_unix_ms` | 観測時刻（スマホの `System.currentTimeMillis()`） |
+| `t_mono_ns` | 観測時刻（スマホの `SystemClock.elapsedRealtimeNanos()`）。時刻同期（5章）にはこちらを使う |
+| `map_epoch` | ローカル地図の世代番号。原点が変わったら（ARCore セッションの再開、マップのリセット）1 増やす |
+
+**観測時刻とは:** 元になった深度フレームやカメラ画像を取得した時刻のことで、送信時刻ではありません。
+ARCore のタイムスタンプは時計の基準が端末によって異なる可能性があります。Android 側で `elapsedRealtimeNanos` 基準に換算できるか実機で確認し、できない場合は取得直後の `elapsedRealtimeNanos` で代用します。
+
+---
+
+## 4. メッセージ
+
+### 4.1 `hello`（スマホ → Pi、接続直後に1回）
+```json
+{
+  "v": 1, "type": "hello", "seq": 0, "t_unix_ms": 0, "t_mono_ns": 0, "map_epoch": 0,
+  "device": "Pixel 6a",
+  "app_version": "2.x",
+  "config": {
+    "mount_height_m": 0.40,
+    "map_cell_m": 0.10,
+    "aruco_dictionary": "DICT_7X7_1000",
+    "aruco_side_m": 0.20,
+    "max_mapping_range_m": 3.5
+  }
+}
+```
+
+### 4.2 `pose`（スマホ → Pi、10 Hz）
+```json
+{
+  "v": 1, "type": "pose", "seq": 101, "t_unix_ms": 0, "t_mono_ns": 0, "map_epoch": 0,
+  "tracking": true,
+  "local": { "x_m": 0.12, "forward_m": 3.40, "height_m": 0.40, "yaw_deg": 12.5 },
+  "compass": {
+    "true_heading_deg": 87.0,
+    "magnetic_heading_deg": 94.5,
+    "declination_deg": -7.5,
+    "accuracy_deg": 10.0,
+    "status": 3,
+    "pitch_deg": -15.0
+  },
+  "ground": { "fit_valid": true, "camera_height_m": 0.41, "slope_deg": 1.2, "fit_age_ms": 120 }
+}
+```
+- `local`: `LocalCameraPose` そのもの。`yaw_deg` は、ローカル地図の前方向に対するカメラ視線の水平方位（時計回りが正）
+- `compass`: **カメラの視線方向**の方位（`GeoEnvironmentRecorder` と同じ定義）。`status` は Android の `SENSOR_STATUS_*`（0〜3）。コンパスが使えないときは `compass: null`
+- 偏角の補正（磁北→真北）にはスマホ側の位置が必要なので、スマホ側で補正できなければ `true_heading_deg: null` とし、Pi 側が RTK の位置から計算する
+- `ground`: `GroundEstimate` から抜粋
+
+### 4.3 `obstacles`（スマホ → Pi、2 Hz）
+```json
+{
+  "v": 1, "type": "obstacles", "seq": 55, "t_unix_ms": 0, "t_mono_ns": 0, "map_epoch": 0,
+  "camera": { "x_m": 0.12, "forward_m": 3.40, "yaw_deg": 12.5 },
+  "items": [
+    { "x_m": 0.30, "forward_m": 4.80, "width_m": 0.20, "length_m": 0.30, "height_m": 0.08,
+      "cells": 5, "distance_m": 1.35, "bearing_deg": -3.0 }
+  ]
+}
+```
+- `items` は `OccupancyMapSnapshot.obstacles`（`GroundObstacle`）そのもの。座標は**ローカル地図座標**
+- **注意:** スマホ側の障害物 `id` はスナップショットごとに距離順で振り直されるため、同じ物体でも ID が変わります。そのため送信しません。同じ物体かどうかの判定（クラスタリング）は Pi 側で行います
+- `camera` は、このスナップショットを作った時点でのカメラ位置（`pose` との対応づけを不要にするため）
+
+### 4.4 `markers`（スマホ → Pi、2 Hz、ArUco が1つ以上登録されているとき）
+```json
+{
+  "v": 1, "type": "markers", "seq": 20, "t_unix_ms": 0, "t_mono_ns": 0, "map_epoch": 0,
+  "camera": { "x_m": 0.12, "forward_m": 3.40, "yaw_deg": 12.5 },
+  "items": [
+    { "id": 17, "x_m": -0.50, "forward_m": 5.10, "height_m": 0.02,
+      "observations": 34, "spread_m": 0.03, "last_seen_ago_ms": 400 }
+  ]
+}
+```
+- `MarkerLandmark` そのもの（ArUco の `id` は物理的に固定なので、そのまま一意の ID として使える）
+- 位置は、スマホ側で距離の二乗の逆数で重み付けした平均。`spread_m` が品質の目安になる
+
+### 4.5 `map_reset`（スマホ → Pi、イベント）
+```json
+{ "v": 1, "type": "map_reset", "seq": 0, "t_unix_ms": 0, "t_mono_ns": 0, "map_epoch": 4, "reason": "arcore_session_resumed" }
+```
+- これを受けたら、Pi は新しい `map_epoch` について、ローカル地図から世界座標への変換を推定し直す
+- それまでに確定した障害物やマーカーの地図（緯度経度）は Pi 側にそのまま残す
+
+### 4.6 `time_sync_req` / `time_sync_resp`（Pi ⇔ スマホ）
+```json
+{ "v": 1, "type": "time_sync_req", "id": 9, "pi_t1_ns": 1764835200123000000 }
+{ "v": 1, "type": "time_sync_resp", "id": 9, "pi_t1_ns": 1764835200123000000, "phone_mono_ns": 987654321000, "phone_unix_ms": 1764835200130 }
+```
+- Pi が 1 Hz で送り、スマホは受信後すぐに返す
+
+### 4.7 `pi_status`（Pi → スマホ、1 Hz、任意）
+```json
+{ "v": 1, "type": "pi_status", "rtk": "fixed", "h_acc_m": 0.014, "sats": 24, "heading_source": "phone_compass", "mapped_obstacles": 12, "mapped_markers": 3 }
+```
+- スマホの画面に「RTK FIX」などを表示するためのもの。`rtk` の値は `none` / `single` / `float` / `fixed`
+
+---
+
+## 5. 時刻同期
+
+- Pi のシステム時計は GNSS で合わせる（chrony。可能なら ZED-F9P の PPS 信号も使う）
+- Pi は `time_sync_resp` を使い、往復時間（RTT）が最も小さかった直近 N 回のサンプルから、次の式でオフセットを推定する：
+  `offset_ns = (pi_t1 + pi_t2) / 2 − phone_mono_ns`（`pi_t2` は受信時刻）
+- スマホの観測時刻を Pi の時刻に直すときは `t_pi = t_mono_ns + offset_ns`
+- 推定したオフセットのばらつきを `/phone/time_offset` に出し、目標は ±10 ms 以内とする
+
+---
+
+## 6. 座標系とジオリファレンス（Pi 側）
+
+### 6.1 スマホのローカル地図座標（`phone_map`）
+- 原点: マップ開始時のカメラ位置（の水平面への投影）
+- `forward`: 開始時のカメラ視線を水平面に投影した方向
+- `x`: forward に対して右方向
+- 重力方向がそろっており、高さは推定した床からの値
+- ROS 上では REP-103 に合わせて `x_ros = forward`、`y_ros = −x`、`z_ros = 上` に変換して `phone_map` フレームとして出す
+
+### 6.2 世界座標
+- ENU（東・北・上）のローカル直交座標。原点は Pi 起動後、最初に RTK FIX が得られた位置（`datum`）
+- 出力は緯度経度（WGS84）と ENU の両方
+
+### 6.3 `phone_map` → ENU の変換（`map_epoch` ごとに推定）
+1. **方位オフセット** `θ = 真北基準のカメラ方位 − yaw_deg`
+   - 初期段階: スマホのコンパスと VIO の yaw の差を、ゆっくり平均して求める（`status ≥ 2` のサンプルだけ使う。スマホ側の既存処理と同じ考え方）
+   - 後期: RTK の軌跡と VIO の軌跡の2次元の位置合わせ（数 m 以上移動した後）。コンパスより安定する見込み。6軸モジュールは補助に使う
+2. **平行移動**: 観測時刻のアンテナの ENU 位置にレバーアームの補正を加えて、カメラの ENU 位置を求め、`phone_map` 上のカメラ位置と一致させる
+3. 障害物とマーカーの座標を `ENU = R(θ) · (p_local − cam_local) + cam_enu` で変換する
+
+### 6.4 レバーアーム（Pi 側のパラメータ）
+- `antenna_to_camera`: RTK アンテナからカメラまでのオフセット（車体の前方・右・上、m）。実測して `phone_bridge` の ROS パラメータで与える
+
+---
+
+## 7. Pi 側の ROS 2 構成（案）
+
+| ノード | 役割 |
+|---|---|
+| `ublox_dgnss`（既存パッケージ） | ZED-F9P から `/fix` などを出す |
+| `ntrip_client`（既存パッケージ） | RTCM 補正データを F9P に送る |
+| `phone_bridge`（自作、Python） | WebSocket サーバ、時刻同期、JSON → ROS メッセージ変換 |
+| `geo_mapper`（自作、Python） | 6章の変換、障害物のクラスタリング、地図の保存（GeoJSON / CSV） |
+
+主なトピック:
+- `/phone/pose`（`geometry_msgs/PoseStamped`、`phone_map`）
+- `/phone/obstacles`、`/phone/markers`（自作メッセージパッケージ `phone_interfaces`）
+- `/phone/compass_heading`（`std_msgs/Float64` または自作）
+- `/map/obstacles_geo`、`/map/markers_geo`（緯度経度付き、自作）
+- 地図の保存先: `~/maps/<日時>/obstacles.geojson`、`markers.geojson`
+
+障害物のクラスタリングは、スマホ側の既存処理（半径 0.5 m、3回以上観測されたら確定）を出発点にし、RTK 精度に合わせて調整します。
+
+---
+
+## 8. スマホ側の改修項目（Android セッション向け）
+
+1. `PiLink.kt` を新設する（OkHttp の WebSocket、自動再接続、送信キュー。キューがあふれたら古い `pose` から捨てる）
+2. `AndroidManifest.xml` に `INTERNET` 権限を追加し、ネットワークセキュリティ設定で Pi の IP に限って cleartext を許可する
+3. `MainActivity` のメトリクス更新（今 `geoRecorder.submitMetrics` を呼んでいる箇所）から `pose` / `obstacles` / `markers` を組み立てる
+4. コンパスの値を `GeoEnvironmentRecorder` から取り出せるようにする（または小さなクラスに分ける）
+5. `OccupancyGridMapper.reset()` と ARCore セッション再開のときに `map_epoch` を増やして `map_reset` を送る
+6. 画面に Pi との接続状態と `pi_status` を表示する。Pi の IP を設定できるようにする
+
+## 9. Pi 側の作業項目（Pi セッション向け）
+
+1. `phone_interfaces`（メッセージ定義）、`phone_bridge`、`geo_mapper` のパッケージを作る
+2. ダミーのスマホクライアント（このファイルの JSON 例を送る Python スクリプト）でテストする。スマホなしで開発を進めるため
+3. `ublox_dgnss` と `ntrip_client` の起動用 launch ファイルを作る
+4. chrony と GNSS による時刻同期を設定する
+5. hostapd などで Pi を Wi-Fi アクセスポイントにする（192.168.4.1）
+
+---
+
+## 10. 未決事項
+
+- [ ] 自作の地図の保存形式（GeoJSON のみか、ROS bag も残すか）
+- [ ] 深度点群や占有グリッドそのものも Pi に送るか（v1 では送らない。帯域と必要性を見て判断）
+- [ ] Wi-Fi の構成：Pi を AP にするか、別のルーターを使うか
+- [ ] NTRIP の補正データの入手元（自前の基地局か、配信サービスか）
+- [ ] 砂地で `MOUNT_HEIGHT_M` の事前値と床推定がそのまま通用するか（車体が沈んだり傾いたりする）
+- [ ] 6軸コンパスモジュールの機種と、Pi への接続方法
+
+---
+
+## 変更履歴
+- v0.1（2026-12-04）: 初案。既存コード（`OccupancyGridMapper`、`ArucoVerifier`、`GeoEnvironmentRecorder`）の出力をもとに作成
