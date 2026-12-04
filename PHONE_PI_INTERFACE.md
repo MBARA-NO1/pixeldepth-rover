@@ -1,9 +1,9 @@
-# スマホ ⇔ Raspberry Pi インターフェース仕様（v0.2）
+# スマホ ⇔ Raspberry Pi インターフェース仕様（v0.3）
 
 Pixel 6a アプリ（Android 側セッション）と Raspberry Pi 5（ROS 2 Jazzy 側セッション）の取り決めです。
 **両セッションはこのファイルだけを共通の前提とします。** 変更したらバージョンを上げ、末尾の変更履歴に書いてください。
 
-- 状態: Android 側は実装済み（`PiLink.kt`、実機での通信確認はまだ）。Pi 側は未実装
+- 状態: Android 側は実装済みで、実機（Pixel 6a）とテスト用サーバーで通信を確認済み。Pi 側は未実装
 - 対象: Pixel 6a アプリ（ARCore Depth / ArUco / 床障害物マップ）、Pi 5（Ubuntu 24.04、ROS 2 Jazzy、simpleRTK2B = u-blox ZED-F9P）
 - 利用環境: 屋外の砂地。スマホは地面から約 0.40 m の高さに固定
 
@@ -23,7 +23,7 @@ Pixel 6a アプリ（Android 側セッション）と Raspberry Pi 5（ROS 2 Jaz
 
 **方針:** スマホは「ローカル座標系での観測」だけを送ります。緯度経度への変換（ジオリファレンス）は Pi 側に集約します。
 スマホ側の GPS 処理（`GeoEnvironmentRecorder`）は単体での記録用として残しますが、この仕様では使いません。
-
+    
 ---
 
 ## 2. 通信
@@ -66,12 +66,14 @@ Pixel 6a アプリ（Android 側セッション）と Raspberry Pi 5（ROS 2 Jaz
 | `seq` | 送信側の通し番号。接続ごとに 0 から始める |
 | `t_unix_ms` | 観測時刻（スマホの `System.currentTimeMillis()`） |
 | `t_mono_ns` | 観測時刻（スマホの `SystemClock.elapsedRealtimeNanos()`）。時刻同期（5章）にはこちらを使う |
-| `arcore_ts_ns` | （`pose` のみ）ARCore のフレームのタイムスタンプ。参考値で、時刻同期には使わない |
+| `arcore_ts_ns` | （`pose` のみ）ARCore のフレームのタイムスタンプ（生の値） |
+| `t_source` | （`pose` のみ）`t_mono_ns` の出どころ。`"arcore"` = ARCore の撮影時刻、`"update"` = `Session.update()` が返った時刻（代用） |
 | `map_epoch` | ローカル地図の世代番号。原点が変わったら（ARCore セッションの再開、マップのリセット）1 増やす |
 
-**観測時刻とは:** 元になった ARCore フレームの時刻のことで、送信時刻ではありません。
-ARCore のフレームのタイムスタンプは時計の基準が規定されていないため、v0.2 では **`Session.update()` が返った直後の `elapsedRealtimeNanos()`** を観測時刻としています。実際の撮影時刻より数十 ms 遅れる可能性があります。必要なら、Pi 側で一定の遅れとして補正します。
-`obstacles` と `markers` の観測時刻は、その地図スナップショットを作ったフレームの時刻です。
+**観測時刻とは:** 元になった ARCore フレームの撮影時刻のことで、送信時刻ではありません。
+ARCore の仕様ではフレームのタイムスタンプの時計の基準は決まっていません。ただ、Pixel 6a で実測したところ（2026-12-04）`elapsedRealtimeNanos` と同じ時計で、`Session.update()` が返る **150〜180 ms 前**の値でした。
+そこでスマホは、`update()` 直後の時刻との差が 0〜1 秒に収まるときは ARCore の値を `t_mono_ns` に使います（`t_source: "arcore"`）。収まらないときは `update()` 直後の時刻を使います（`"update"`）。`t_unix_ms` も同じだけずらしてあります。
+`obstacles` と `markers` の観測時刻は、その地図スナップショットを作ったフレームの時刻です（同じ規則）。
 
 ---
 
@@ -153,7 +155,7 @@ ARCore のフレームのタイムスタンプは時計の基準が規定され�
 { "v": 1, "type": "map_reset", "seq": 0, "t_unix_ms": 0, "t_mono_ns": 0, "map_epoch": 4, "reason": "arcore_session_resumed" }
 ```
 - 送信のきっかけ: 地図リセットボタン（`map_reset_by_user`）、アプリが画面に戻ったときの ARCore セッション再開（`arcore_session_resumed`）
-- 接続直後は `hello` の `map_epoch` が現在の世代を表すので、`map_reset` は送らない
+- 接続直後は `hello` の `map_epoch` が現在の世代を表すので、通常は `map_reset` を送らない。ただしアプリ再開時は、接続が ARCore の再開より先に済むことがあり、`hello`（古い世代）の直後に `map_reset`（新しい世代）が来る。Pi は、どちらの順番でも最後に受け取った `map_epoch` に従えばよい
 - これを受けたら、Pi は新しい `map_epoch` について、ローカル地図から世界座標への変換を推定し直す
 - それまでに確定した障害物やマーカーの地図（緯度経度）は Pi 側にそのまま残す
 
@@ -236,10 +238,14 @@ ARCore のフレームのタイムスタンプは時計の基準が規定され�
 - [x] `CompassTracker.kt`（Pi 連携用のコンパス。記録機能からは独立）
 - [x] `map_epoch`（地図リセットと ARCore セッション再開で増やす）と `map_reset`
 - [x] 画面に接続状態と `pi_status` を表示。「Pi連携」ボタン（長押しで URL 設定）
-- [ ] 実機で `tools/fake_pi_server.py` と通信テスト
+- [x] 実機で `tools/fake_pi_server.py` と通信テスト（2026-12-04、USB 経由の `adb reverse`）: pose 10.0 Hz、obstacles 約 1.7 Hz、時刻同期の往復 2〜5 ms、アプリ再開時の `map_reset`、サーバー再起動後の自動再接続を確認。ArUco マーカーを映した `markers` の確認はまだ
 - [ ] Pi のアドレスが決まったら cleartext の許可をそのホストに絞る
 
-**Pi なしでのテスト:** `pip install websockets` を入れて `python tools/fake_pi_server.py` を PC で起動し、アプリの接続先を `ws://<PC の IP>:8765/phone` にします。受信したメッセージ、送信レート、時刻のずれが表示されます。
+**Pi なしでのテスト:** `pip install websockets` を入れて `python tools/fake_pi_server.py` を PC で起動します。
+- USB 接続なら `adb reverse tcp:8765 tcp:8765` を実行し、アプリの接続先を `ws://127.0.0.1:8765/phone` にする（Wi-Fi やファイアウォールの影響を受けない）
+- Wi-Fi なら接続先を `ws://<PC の IP>:8765/phone` にする（Windows のファイアウォールで 8765 番の受信を許可する）
+
+受信したメッセージ、送信レート、自己位置の送信間隔、時刻のずれが表示されます。
 
 ## 9. Pi 側の作業項目（Pi セッション向け）
 
@@ -274,5 +280,6 @@ mkdir -p ~/ros2_ws/src && ln -s ~/pixeldepth-rover/pi/ros2_ws/src/* ~/ros2_ws/sr
 ---
 
 ## 変更履歴
+- v0.3（2026-12-04）: 実機テストの結果を反映。観測時刻を ARCore の撮影時刻に変更し `t_source` を追加。再開時の `hello` と `map_reset` の順番、テスト手順
 - v0.2（2026-12-04）: Android 側の実装に合わせて更新。`t_mono_ns` の定義（`Session.update()` 直後の時刻）、`pose.arcore_ts_ns` と `ground.source` の追加、cleartext 許可の範囲、`map_reset` を送るきっかけ、テスト用サーバー `tools/fake_pi_server.py`
 - v0.1（2026-12-04）: 初案。既存コード（`OccupancyGridMapper`、`ArucoVerifier`、`GeoEnvironmentRecorder`）の出力をもとに作成

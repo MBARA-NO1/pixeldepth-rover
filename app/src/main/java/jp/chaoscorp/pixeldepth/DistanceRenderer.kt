@@ -55,13 +55,15 @@ internal interface DistanceRendererListener {
 }
 
 /**
- * State for the phone→Pi link (PHONE_PI_INTERFACE.md). Times are taken right after Session.update():
- * ARCore's frame timestamp has an unspecified time base, so it is only passed along for reference.
+ * State for the phone→Pi link (PHONE_PI_INTERFACE.md). [monoNs] is on the SystemClock.elapsedRealtimeNanos() clock:
+ * the ARCore capture timestamp when it is plausible on that clock, otherwise the time Session.update() returned.
  */
 internal data class LinkSample(
     val monoNs: Long,
     val unixMs: Long,
     val arcoreTimestampNs: Long,
+    /** "arcore" if [monoNs] is the ARCore capture timestamp, "update" if it is the time update() returned. */
+    val timeSource: String,
     val mapEpoch: Int,
     val mapEpochReason: String,
     val tracking: Boolean,
@@ -178,7 +180,7 @@ internal class DistanceRenderer(private val listener: DistanceRendererListener) 
     // Local map generation for the Pi link: bumped whenever the map origin may have changed.
     @Volatile private var mapEpoch = 0
     @Volatile private var mapEpochReason = "start"
-    private var lastLinkSampleMs = 0L
+    private var nextLinkSampleMs = 0L
     private var latestSnapshotMonoNs = 0L
     private var latestSnapshotUnixMs = 0L
 
@@ -226,7 +228,13 @@ internal class DistanceRenderer(private val listener: DistanceRendererListener) 
         val activeSession = session ?: return
         try {
             val frame = activeSession.update()
-            val frameMonoNs = SystemClock.elapsedRealtimeNanos(); val frameUnixMs = System.currentTimeMillis()
+            val updateMonoNs = SystemClock.elapsedRealtimeNanos(); val updateUnixMs = System.currentTimeMillis()
+            // Observation time for the Pi link. On Pixel 6a the ARCore frame timestamp is on the elapsedRealtime
+            // clock and ~150-180 ms before update() returns (measured 2026-12-04); use it when it is plausible.
+            val captureLagNs = updateMonoNs - frame.timestamp
+            val captureTimeValid = frame.timestamp > 0L && captureLagNs in 0L..MAX_CAPTURE_LAG_NS
+            val frameMonoNs = if (captureTimeValid) frame.timestamp else updateMonoNs
+            val frameUnixMs = if (captureTimeValid) updateUnixMs - captureLagNs / 1_000_000L else updateUnixMs
             background.draw(frame)
             val nowMs = SystemClock.elapsedRealtime()
             val tracking = frame.camera.trackingState == TrackingState.TRACKING
@@ -376,10 +384,13 @@ internal class DistanceRenderer(private val listener: DistanceRendererListener) 
             )
             if (isRecording && frame.timestamp > 0L) { appendCsvRow(frame.timestamp, metrics); appendPointCloudCsv(frame.timestamp, pointCloudFrame); appendTrajectoryRow(frame.timestamp, frame.camera.pose, metrics) }
             if (nowMs - lastUiUpdateMs >= 120L) { lastUiUpdateMs = nowMs; listener.onMetrics(metrics) }
-            if (nowMs - lastLinkSampleMs >= LINK_SAMPLE_INTERVAL_MS) {
-                lastLinkSampleMs = nowMs
+            if (nowMs >= nextLinkSampleMs) {
+                // Fixed schedule rather than "interval since last": at ~30 fps the latter rounds up to every 4th frame (7.5 Hz).
+                nextLinkSampleMs = if (nowMs - nextLinkSampleMs > LINK_SAMPLE_INTERVAL_MS) nowMs + LINK_SAMPLE_INTERVAL_MS
+                    else nextLinkSampleMs + LINK_SAMPLE_INTERVAL_MS
                 listener.onLinkSample(LinkSample(
                     monoNs = frameMonoNs, unixMs = frameUnixMs, arcoreTimestampNs = frame.timestamp,
+                    timeSource = if (captureTimeValid) "arcore" else "update",
                     mapEpoch = mapEpoch, mapEpochReason = mapEpochReason, tracking = tracking,
                     pose = localPose, ground = if (tracking) occupancyMapper.groundEstimate(nowMs) else null,
                     snapshot = if (tracking) latestSnapshot else null,
@@ -859,6 +870,8 @@ internal class DistanceRenderer(private val listener: DistanceRendererListener) 
         private const val SNAPSHOT_INTERVAL_MS = 120L
         /** Pose rate of the Pi link (10 Hz). */
         const val LINK_SAMPLE_INTERVAL_MS = 100L
+        /** ARCore frame timestamps further than this before update() are not trusted as capture times. */
+        private const val MAX_CAPTURE_LAG_NS = 1_000_000_000L
         private const val OBSTACLE_EXPORT_INTERVAL_MS = 500L
         private const val MIN_RAW_CONFIDENCE = 96
         private const val MIN_STRICT_PIXELS = 3

@@ -26,6 +26,9 @@ async def handle(ws):
     counts = collections.Counter()
     offsets = []  # (rtt_ns, offset_ns)
     last_seq = None
+    pose_dt_ms = collections.deque(maxlen=100)      # interval between pose observation times
+    arcore_lag_ms = collections.deque(maxlen=100)   # t_mono_ns - arcore_ts_ns
+    last_pose_mono = None
     stop = asyncio.Event()
 
     async def sender():
@@ -44,6 +47,12 @@ async def handle(ws):
             await asyncio.sleep(5.0)
             dt = time.monotonic() - t0
             rates = ", ".join(f"{k} {v / dt:.1f}/s" for k, v in sorted(counts.items()))
+            if pose_dt_ms:
+                d = sorted(pose_dt_ms)
+                print(f"[pose interval] median {d[len(d) // 2]:.0f} ms, min {d[0]:.0f}, max {d[-1]:.0f}")
+            if arcore_lag_ms:
+                d = sorted(arcore_lag_ms)
+                print(f"[t_mono - arcore_ts] median {d[len(d) // 2]:.1f} ms, min {d[0]:.1f}, max {d[-1]:.1f}")
             best = min(offsets[-20:], default=None)
             off = f"offset {best[1] / 1e6:+.1f} ms (rtt {best[0] / 1e6:.1f} ms)" if best else "offset --"
             print(f"[rate] {rates} | {off}")
@@ -66,6 +75,13 @@ async def handle(ws):
             if last_seq is not None and seq is not None and seq != last_seq + 1:
                 print(f"[warn] seq jump {last_seq} -> {seq}")
             last_seq = seq
+            if kind == "pose":
+                mono = msg["t_mono_ns"]
+                if last_pose_mono is not None:
+                    pose_dt_ms.append((mono - last_pose_mono) / 1e6)
+                last_pose_mono = mono
+                if msg.get("tracking") and msg.get("arcore_ts_ns"):
+                    arcore_lag_ms.append((mono - msg["arcore_ts_ns"]) / 1e6)
             if kind == "hello":
                 print(f"[hello] {json.dumps(msg, ensure_ascii=False)}")
             elif kind == "map_reset":

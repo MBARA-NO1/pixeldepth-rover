@@ -206,11 +206,11 @@ internal class PiLink(private val compass: CompassTracker, private val appVersio
             .put("device", Build.MODEL)
             .put("app_version", appVersion)
             .put("config", JSONObject()
-                .put("mount_height_m", GroundConfig.MOUNT_HEIGHT_M.toDouble())
+                .put("mount_height_m", r3(GroundConfig.MOUNT_HEIGHT_M))
                 .put("map_cell_m", MAP_CELL_M)
                 .put("aruco_dictionary", "DICT_7X7_1000")
                 .put("aruco_side_m", ARUCO_SIDE_M)
-                .put("max_mapping_range_m", GroundConfig.MAX_MAPPING_RANGE_M.toDouble()))
+                .put("max_mapping_range_m", r3(GroundConfig.MAX_MAPPING_RANGE_M)))
         emit(ws, msg)
     }
 
@@ -248,6 +248,7 @@ internal class PiLink(private val compass: CompassTracker, private val appVersio
     private fun poseMessage(s: LinkSample): JSONObject {
         val msg = header("pose", s.monoNs, s.unixMs, s.mapEpoch)
             .put("arcore_ts_ns", s.arcoreTimestampNs)
+            .put("t_source", s.timeSource)
             .put("tracking", s.tracking)
         val p = s.pose
         msg.put("local", if (p == null) JSONObject.NULL else JSONObject()
