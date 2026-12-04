@@ -234,6 +234,17 @@ ARCore のタイムスタンプは時計の基準が端末によって異なる�
 4. chrony と GNSS による時刻同期を設定する
 5. hostapd などで Pi を Wi-Fi アクセスポイントにする（192.168.4.1）
 
+### 9.1 リポジトリの共有（Pi が決まったら）
+共有リポジトリは GitHub の private リポジトリ `MBARA-NO1/pixeldepth-rover` です。Android と Pi の両方のコードを1つのリポジトリで管理します（Pi 側は `pi/` 以下）。
+```bash
+sudo apt install gh            # Ubuntu 24.04 の公式リポジトリにある
+gh auth login                  # GitHub.com → HTTPS → ブラウザまたはワンタイムコード
+gh repo clone MBARA-NO1/pixeldepth-rover ~/pixeldepth-rover
+mkdir -p ~/ros2_ws/src && ln -s ~/pixeldepth-rover/pi/ros2_ws/src/* ~/ros2_ws/src/   # パッケージができてから
+```
+- 仕様を変えたら、このファイルを更新してコミットし push する。もう一方のセッションは作業を始める前に `git pull` する
+- Android 側と Pi 側の変更は、同じコミットに混ぜない
+
 ---
 
 ## 10. 未決事項
