@@ -13,6 +13,7 @@ import argparse
 import asyncio
 import collections
 import json
+import sys
 import time
 
 import websockets
@@ -77,6 +78,8 @@ async def handle(ws):
             last_seq = seq
             if kind == "pose":
                 mono = msg["t_mono_ns"]
+                if last_pose_mono is not None and mono <= last_pose_mono:
+                    print(f"[warn] pose time not increasing: {(mono - last_pose_mono) / 1e6:+.1f} ms")
                 if last_pose_mono is not None:
                     pose_dt_ms.append((mono - last_pose_mono) / 1e6)
                 last_pose_mono = mono
@@ -88,8 +91,10 @@ async def handle(ws):
                 print(f"[map_reset] epoch={msg['map_epoch']} reason={msg.get('reason')}")
             elif kind == "pose" and counts["pose"] % 50 == 1:
                 print(f"[pose] {json.dumps(msg, ensure_ascii=False)}")
-            elif kind in ("obstacles", "markers") and msg.get("items"):
-                print(f"[{kind}] {len(msg['items'])} items, first={msg['items'][0]}")
+            elif kind == "markers" and msg.get("items"):
+                print(f"[markers] {len(msg['items'])} items: {msg['items']}")
+            elif kind == "obstacles" and msg.get("items"):
+                print(f"[obstacles] {len(msg['items'])} items, first={msg['items'][0]}")
     except websockets.ConnectionClosed:
         pass
     finally:
@@ -100,6 +105,7 @@ async def handle(ws):
 
 
 async def main():
+    sys.stdout.reconfigure(encoding="utf-8")  # JSON is printed with ensure_ascii=False
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=8765)

@@ -56,6 +56,7 @@ internal class PiLink(private val compass: CompassTracker, private val appVersio
     private var lastSentEpoch = -1
     private var lastSnapshotSentNs = 0L
     private var lastObstacleSentNs = 0L
+    private var lastPoseMonoNs = 0L
     private var reconnectDelayMs = MIN_RETRY_MS
     private var reconnectFuture: ScheduledFuture<*>? = null
 
@@ -137,7 +138,7 @@ internal class PiLink(private val compass: CompassTracker, private val appVersio
                 if (socket !== webSocket) return@execute
                 connected = true; lastError = null
                 seq = 0; reconnectDelayMs = MIN_RETRY_MS
-                lastSnapshotSentNs = 0L; lastObstacleSentNs = 0L
+                lastSnapshotSentNs = 0L; lastObstacleSentNs = 0L; lastPoseMonoNs = 0L
                 lastSentEpoch = latestEpoch
                 sendHello(webSocket)
             }
@@ -221,7 +222,11 @@ internal class PiLink(private val compass: CompassTracker, private val appVersio
             lastSnapshotSentNs = 0L
         }
 
-        if (ws.queueSize() <= MAX_QUEUE_BYTES) emit(ws, poseMessage(s)) else droppedPoses++
+        // When t_source switches from "update" to "arcore" the observation time steps back (~150 ms);
+        // never send a pose whose time does not move forward, so the Pi can assume pose times increase.
+        if (s.monoNs > lastPoseMonoNs) {
+            if (ws.queueSize() <= MAX_QUEUE_BYTES) { emit(ws, poseMessage(s)); lastPoseMonoNs = s.monoNs } else droppedPoses++
+        }
 
         val snap = s.snapshot ?: return
         if (s.snapshotMonoNs == lastSnapshotSentNs || s.monoNs - lastObstacleSentNs < SNAPSHOT_SEND_INTERVAL_NS) return
@@ -265,13 +270,17 @@ internal class PiLink(private val compass: CompassTracker, private val appVersio
         val g = s.ground
         msg.put("ground", if (g == null) JSONObject.NULL else JSONObject()
             .put("fit_valid", g.fitValid).put("camera_height_m", r3(g.cameraHeightMeters))
-            .put("slope_deg", r2(g.slopeDeg.toDouble())).put("fit_age_ms", g.fitAgeMs).put("source", g.source))
+            .put("slope_deg", r2(g.slopeDeg.toDouble())).put("fit_age_ms", g.fitAgeMs)
+            .put("source", if (g.fitValid) GROUND_SOURCE_RANSAC else GROUND_SOURCE_MOUNT_PRIOR))
         return msg
     }
 
     companion object {
         private const val TAG = "PiLink"
         const val PROTOCOL_VERSION = 1
+        // ground.source values (machine-readable; the on-screen text is GroundEstimate.source).
+        const val GROUND_SOURCE_RANSAC = "RANSAC"
+        const val GROUND_SOURCE_MOUNT_PRIOR = "MOUNT_PRIOR"
         const val DEFAULT_URL = "ws://192.168.4.1:8765/phone"
         private const val MIN_RETRY_MS = 1000L
         private const val MAX_RETRY_MS = 10_000L

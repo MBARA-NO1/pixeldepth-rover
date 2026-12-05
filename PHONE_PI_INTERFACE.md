@@ -1,4 +1,4 @@
-# スマホ ⇔ Raspberry Pi インターフェース仕様（v0.4）
+# スマホ ⇔ Raspberry Pi インターフェース仕様（v0.5）
 
 Pixel 6a アプリ（Android 側セッション）と Raspberry Pi 5（ROS 2 Jazzy 側セッション）の取り決めです。
 **両セッションはこのファイルだけを共通の前提とします。** 変更したらバージョンを上げ、末尾の変更履歴に書いてください。
@@ -73,6 +73,7 @@ Pixel 6a アプリ（Android 側セッション）と Raspberry Pi 5（ROS 2 Jaz
 **観測時刻とは:** 元になった ARCore フレームの撮影時刻のことで、送信時刻ではありません。
 ARCore の仕様ではフレームのタイムスタンプの時計の基準は決まっていません。ただ、Pixel 6a で実測したところ（2026-12-04）`elapsedRealtimeNanos` と同じ時計で、`Session.update()` が返る **150〜180 ms 前**の値でした。
 そこでスマホは、`update()` 直後の時刻との差が 0〜1 秒に収まるときは ARCore の値を `t_mono_ns` に使います（`t_source: "arcore"`）。収まらないときは `update()` 直後の時刻を使います（`"update"`）。`t_unix_ms` も同じだけずらしてあります。
+`pose` の `t_mono_ns` は接続中は必ず増え続けます。`"update"` から `"arcore"` に切り替わる瞬間は時刻が戻るため、時刻が前の `pose` 以下になるフレームは送りません。
 `obstacles` と `markers` の観測時刻は、その地図スナップショットを作ったフレームの時刻です（同じ規則）。
 
 ---
@@ -118,7 +119,7 @@ ARCore の仕様ではフレームのタイムスタンプの時計の基準は�
 - `compass`: **カメラの視線方向**の方位（`GeoEnvironmentRecorder` と同じ定義）。`status` は Android の `SENSOR_STATUS_*`（0〜3）。コンパスが使えないときは `compass: null`
 - 偏角の補正（磁北→真北）にはスマホ側の位置が必要です。スマホは位置権限があれば端末の最終位置で偏角を計算し、なければ `declination_deg` と `true_heading_deg` を `null` にします。その場合は Pi 側が RTK の位置から計算します
 - コンパスは `CompassTracker`（`GeoEnvironmentRecorder` と同じ定義のカメラ視線方位）から取り、GPS 記録ボタンの ON/OFF とは関係なく動く
-- `ground`: `GroundEstimate` から抜粋。`source` は床推定の方法（表示用の文字列）
+- `ground`: `GroundEstimate` から抜粋。`source` は床推定の方法で、`"RANSAC"`（床を推定できている。`fit_valid: true`）か `"MOUNT_PRIOR"`（推定できず、取り付け高さ `mount_height_m` を仮定）のどちらか
 
 ### 4.3 `obstacles`（スマホ → Pi、2 Hz）
 ```json
@@ -239,7 +240,8 @@ ARCore の仕様ではフレームのタイムスタンプの時計の基準は�
 - [x] `CompassTracker.kt`（Pi 連携用のコンパス。記録機能からは独立）
 - [x] `map_epoch`（地図リセットと ARCore セッション再開で増やす）と `map_reset`
 - [x] 画面に接続状態と `pi_status` を表示。「Pi連携」ボタン（長押しで URL 設定）
-- [x] 実機で `tools/fake_pi_server.py` と通信テスト（2026-12-04、USB 経由の `adb reverse`）: pose 10.0 Hz、obstacles 約 1.7 Hz、時刻同期の往復 2〜5 ms、アプリ再開時の `map_reset`、サーバー再起動後の自動再接続を確認。ArUco マーカーを映した `markers` の確認はまだ
+- [x] 実機で `tools/fake_pi_server.py` と通信テスト（2026-12-04、USB 経由の `adb reverse`）: pose 10.0 Hz、obstacles 約 1.7 Hz、時刻同期の往復 2〜5 ms、アプリ再開時の `map_reset`、サーバー再起動後の自動再接続を確認
+- [x] ArUco マーカー（ID 334、810）を映して `markers` を確認（2026-12-05）: 約 1.5 Hz（obstacles と同じ）、ID は正しく、位置はもっともらしい値。`observations` 2→198 の間で位置の動きは 1 cm 以内、`spread_m` 0.015 m
 - [ ] Pi のアドレスが決まったら cleartext の許可をそのホストに絞る
 
 **Pi なしでのテスト:** `pip install websockets` を入れて `python tools/fake_pi_server.py` を PC で起動します。
@@ -287,6 +289,7 @@ mkdir -p ~/ros2_ws/src && ln -s ~/pixeldepth-rover/pi/ros2_ws/src/* ~/ros2_ws/sr
 ---
 
 ## 変更履歴
+- v0.5（2026-12-05）: `ground.source` を英字の固定値（`RANSAC` / `MOUNT_PRIOR`）に変更。`pose` の観測時刻が増え続けることを保証。`markers` の実機確認の結果
 - v0.4（2026-12-05）: Pi 側の進捗を反映（`phone_interfaces`・`phone_bridge` を実装し、ダミーのスマホで確認）。ROS トピック一覧の参照先を追記。プロトコル（JSON の形式）は変更なし
 - v0.3（2026-12-04）: 実機テストの結果を反映。観測時刻を ARCore の撮影時刻に変更し `t_source` を追加。再開時の `hello` と `map_reset` の順番、テスト手順
 - v0.2（2026-12-04）: Android 側の実装に合わせて更新。`t_mono_ns` の定義（`Session.update()` 直後の時刻）、`pose.arcore_ts_ns` と `ground.source` の追加、cleartext 許可の範囲、`map_reset` を送るきっかけ、テスト用サーバー `tools/fake_pi_server.py`
