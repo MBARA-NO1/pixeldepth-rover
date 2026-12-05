@@ -3,6 +3,8 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <!-- WebSocket link to the Raspberry Pi on the local network (PHONE_PI_INTERFACE.md). -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- To send that link over Wi-Fi even when the Pi's access point has no internet (mobile data stays default). -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Optional GPS/compass environment log (toggle). Foreground only; no background location. -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />

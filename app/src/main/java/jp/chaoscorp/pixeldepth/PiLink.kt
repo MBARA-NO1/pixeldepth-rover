@@ -1,5 +1,10 @@
 package jp.chaoscorp.pixeldepth
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
@@ -29,8 +34,34 @@ internal data class PiStatus(
  * - Reconnects automatically with 1→2→4…10 s back-off while enabled.
  * - `time_sync_req` is answered directly on OkHttp's reader thread, with the receive time taken first.
  * - If the socket's send queue grows (slow Wi-Fi), poses are dropped first; obstacles/markers are kept.
+ * - The socket is bound to the Wi-Fi network. The Pi's access point has no internet, and Android then keeps
+ *   mobile data as the default network, so an unbound socket to 192.168.4.1 would go out over mobile data.
  */
-internal class PiLink(private val compass: CompassTracker, private val appVersion: String) {
+internal class PiLink(
+    context: Context,
+    private val compass: CompassTracker,
+    private val appVersion: String
+) {
+    private val connectivity = context.applicationContext.getSystemService(ConnectivityManager::class.java)
+    @Volatile private var wifiNetwork: Network? = null
+    private var wifiCallbackRegistered = false
+    private val wifiCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            wifiNetwork = network
+            // Joined the Pi's Wi-Fi: connect now instead of waiting out the back-off.
+            executor.execute {
+                if (enabled && !connected && socket == null) {
+                    reconnectFuture?.cancel(false); reconnectFuture = null
+                    reconnectDelayMs = MIN_RETRY_MS
+                    connect()
+                }
+            }
+        }
+        override fun onLost(network: Network) {
+            if (wifiNetwork == network) wifiNetwork = null
+        }
+    }
+
     private val executor = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "pi-link") }
     private val client = OkHttpClient.Builder()
         .connectTimeout(3, TimeUnit.SECONDS)
@@ -63,6 +94,7 @@ internal class PiLink(private val compass: CompassTracker, private val appVersio
     /** Starts (or restarts with a new URL). Main thread. */
     fun start(targetUrl: String) {
         enabled = true
+        registerWifiCallback()
         url = targetUrl
         executor.execute {
             reconnectFuture?.cancel(false); reconnectFuture = null
@@ -74,6 +106,7 @@ internal class PiLink(private val compass: CompassTracker, private val appVersio
 
     fun stop() {
         enabled = false
+        unregisterWifiCallback()
         executor.execute {
             reconnectFuture?.cancel(false); reconnectFuture = null
             socket?.close(1000, "stopped by user"); socket = null
@@ -121,7 +154,34 @@ internal class PiLink(private val compass: CompassTracker, private val appVersio
         val request = try { Request.Builder().url(url).build() } catch (e: IllegalArgumentException) {
             lastError = "URLが不正"; scheduleReconnect(); return
         }
-        socket = client.newWebSocket(request, Listener())
+        val host = request.url.host
+        val loopback = host == "localhost" || host.startsWith("127.") || host == "::1" || host == "[::1]"
+        val wifi = wifiNetwork
+        // Loopback (adb reverse tests) must not be bound to Wi-Fi; anything else goes over Wi-Fi when there is one.
+        val c = if (!loopback && wifi != null) client.newBuilder().socketFactory(wifi.socketFactory).build() else client
+        if (!loopback && wifi == null) lastError = "Wi-Fi未接続"
+        socket = c.newWebSocket(request, Listener())
+    }
+
+    private fun registerWifiCallback() {
+        if (wifiCallbackRegistered) return
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) // the Pi's AP has no internet
+            .build()
+        try {
+            connectivity.registerNetworkCallback(request, wifiCallback)
+            wifiCallbackRegistered = true
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "cannot watch Wi-Fi; using the default network", e)
+        }
+    }
+
+    private fun unregisterWifiCallback() {
+        if (!wifiCallbackRegistered) return
+        try { connectivity.unregisterNetworkCallback(wifiCallback) } catch (_: RuntimeException) {}
+        wifiCallbackRegistered = false
+        wifiNetwork = null
     }
 
     private fun scheduleReconnect() {

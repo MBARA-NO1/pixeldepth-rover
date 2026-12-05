@@ -241,7 +241,7 @@ class MainActivity : Activity() {
         }
         updateGeoButton()
         compassTracker = CompassTracker(this)
-        piLink = PiLink(compassTracker, appVersionName())
+        piLink = PiLink(this, compassTracker, appVersionName())
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         piWanted = prefs.getBoolean(PREF_PI_ENABLED, false)
         piButton = Button(this).apply {
