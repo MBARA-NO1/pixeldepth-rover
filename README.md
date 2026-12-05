@@ -13,11 +13,11 @@
 
 > **スマホとPiの通信は [PHONE_PI_INTERFACE.md](PHONE_PI_INTERFACE.md) で取り決め直しました**（2026-12-04）。rosbridge（9090番）ではなく、Pi側の自作ノード `phone_bridge` がWebSocket（`ws://<Pi>:8765/phone`）で直接受けます。時刻のオフセットも、スマホではなくPi側で推定します。この README の1〜4章にある rosbridge、`/phone/odom`・`/phone/imu`、`sand_mapper_*` の記述は当初の案です。通信と座標の決まりは仕様書が優先します。
 
-### 進捗（2026-12-05 時点）
+### 進捗（2026-12-05 時点、仕様 v0.5）
 
 | 項目 | 状態 |
 |---|---|
-| Androidアプリ：Pi連携（仕様書 8章） | 実装済み。実機とテスト用サーバー（`tools/fake_pi_server.py`）で確認済み。ArUco の `markers` 送信は実機で未確認 |
+| Androidアプリ：Pi連携（仕様書 8章） | 実装済み。実機とテスト用サーバー（`tools/fake_pi_server.py`）で確認済み（ArUco の `markers` も 2026-12-05 に実機で確認） |
 | Pi：`phone_interfaces`・`phone_bridge`（仕様書 9章 項目1の一部） | 実装済み。ダミーのスマホ（9章 項目2）と自動テストで確認済み。**実機のスマホとはまだ接続していません**。詳細は [pi/README.md](pi/README.md) |
 | Pi：`geo_mapper`（9章 項目1の残り） | 未着手 |
 | Pi：RTK（`ublox_dgnss`・`ntrip_client`）、chrony、Wi-Fiアクセスポイント（9章 項目3〜5） | 未着手 |
@@ -206,7 +206,7 @@ Androidでは、時刻合わせに使うNTPサーバーを自由に指定でき�
 ### Phase 2：スマホとPiの通信
 当初の rosbridge 案は PHONE_PI_INTERFACE.md に置き換えたので、項目もそれに合わせています。
 - [x] アプリに、Pi連携のクライアント（OkHttpのWebSocket、自動で再接続）と接続先の設定を追加する（`PiLink.kt`）
-- [x] アプリから `hello`／`pose`／`obstacles`／`markers`／`map_reset` を送り、`time_sync_req` に答える（テスト用サーバーで確認。`markers` は実機で未確認）
+- [x] アプリから `hello`／`pose`／`obstacles`／`markers`／`map_reset` を送り、`time_sync_req` に答える（実機とテスト用サーバーで確認）
 - [x] Pi側のメッセージ定義 `phone_interfaces` と、WebSocketサーバー `phone_bridge`（時刻同期、JSON → ROS 2）を作る（ダミーのスマホで確認）
 - [ ] 実機のスマホとPiの `phone_bridge` をつないで確認する
 - [ ] `/phone/pose` の座標変換が正しいか確認する（RViz2で `phone_map` 上の向きを確認）
