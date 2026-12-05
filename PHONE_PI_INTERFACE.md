@@ -1,9 +1,9 @@
-# スマホ ⇔ Raspberry Pi インターフェース仕様（v0.3）
+# スマホ ⇔ Raspberry Pi インターフェース仕様（v0.4）
 
 Pixel 6a アプリ（Android 側セッション）と Raspberry Pi 5（ROS 2 Jazzy 側セッション）の取り決めです。
 **両セッションはこのファイルだけを共通の前提とします。** 変更したらバージョンを上げ、末尾の変更履歴に書いてください。
 
-- 状態: Android 側は実装済みで、実機（Pixel 6a）とテスト用サーバーで通信を確認済み。Pi 側は未実装
+- 状態: Android 側は実装済みで、実機（Pixel 6a）とテスト用サーバーで通信を確認済み。Pi 側は `phone_interfaces` と `phone_bridge` を実装し、ダミーのスマホで確認済み（実機のスマホとは未接続）。`geo_mapper` は未実装（9章）
 - 対象: Pixel 6a アプリ（ARCore Depth / ArUco / 床障害物マップ）、Pi 5（Ubuntu 24.04、ROS 2 Jazzy、simpleRTK2B = u-blox ZED-F9P）
 - 利用環境: 屋外の砂地。スマホは地面から約 0.40 m の高さに固定
 
@@ -225,6 +225,7 @@ ARCore の仕様ではフレームのタイムスタンプの時計の基準は�
 - `/phone/compass_heading`（`std_msgs/Float64` または自作）
 - `/map/obstacles_geo`、`/map/markers_geo`（緯度経度付き、自作）
 - 地図の保存先: `~/maps/<日時>/obstacles.geojson`、`markers.geojson`
+- `phone_bridge` が実際に出しているトピックと型の一覧は `pi/README.md` にあります（上の3つのほか、`/phone/ground`、`/phone/time_offset`、`/phone/hello`、`/phone/map_epoch`、`/phone/connected` と、`pi_status` の元にする `/pi/status`）
 
 障害物のクラスタリングは、スマホ側の既存処理（半径 0.5 m、3回以上観測されたら確定）を出発点にし、RTK 精度に合わせて調整します。
 
@@ -250,10 +251,16 @@ ARCore の仕様ではフレームのタイムスタンプの時計の基準は�
 ## 9. Pi 側の作業項目（Pi セッション向け）
 
 1. `phone_interfaces`（メッセージ定義）、`phone_bridge`、`geo_mapper` のパッケージを作る
+   - [x] `phone_interfaces`、`phone_bridge`（2026-12-05。`pi/ros2_ws/src/`）
+   - [ ] `geo_mapper`
 2. ダミーのスマホクライアント（このファイルの JSON 例を送る Python スクリプト）でテストする。スマホなしで開発を進めるため
-3. `ublox_dgnss` と `ntrip_client` の起動用 launch ファイルを作る
-4. chrony と GNSS による時刻同期を設定する
-5. hostapd などで Pi を Wi-Fi アクセスポイントにする（192.168.4.1）
+   - [x] `ros2 run phone_bridge dummy_phone`（2026-12-05）。pose 10 Hz、obstacles 2 Hz、時刻同期（localhost で往復 1 ms 以下）、`map_reset`、トラッキング喪失、3 秒のタイムアウトと再接続を確認。自動テストは `colcon test --packages-select phone_bridge`
+   - [ ] 実機のスマホと `phone_bridge` の接続
+3. [ ] `ublox_dgnss` と `ntrip_client` の起動用 launch ファイルを作る
+4. [ ] chrony と GNSS による時刻同期を設定する
+5. [ ] hostapd などで Pi を Wi-Fi アクセスポイントにする（192.168.4.1）
+
+`phone_bridge` の実行には `sudo apt install python3-websockets`（Ubuntu 24.04 では 10.4）が必要です。
 
 ### 9.1 リポジトリの共有（Pi が決まったら）
 共有リポジトリは GitHub の private リポジトリ `MBARA-NO1/pixeldepth-rover` です。Android と Pi の両方のコードを1つのリポジトリで管理します（Pi 側は `pi/` 以下）。
@@ -280,6 +287,7 @@ mkdir -p ~/ros2_ws/src && ln -s ~/pixeldepth-rover/pi/ros2_ws/src/* ~/ros2_ws/sr
 ---
 
 ## 変更履歴
+- v0.4（2026-12-05）: Pi 側の進捗を反映（`phone_interfaces`・`phone_bridge` を実装し、ダミーのスマホで確認）。ROS トピック一覧の参照先を追記。プロトコル（JSON の形式）は変更なし
 - v0.3（2026-12-04）: 実機テストの結果を反映。観測時刻を ARCore の撮影時刻に変更し `t_source` を追加。再開時の `hello` と `map_reset` の順番、テスト手順
 - v0.2（2026-12-04）: Android 側の実装に合わせて更新。`t_mono_ns` の定義（`Session.update()` 直後の時刻）、`pose.arcore_ts_ns` と `ground.source` の追加、cleartext 許可の範囲、`map_reset` を送るきっかけ、テスト用サーバー `tools/fake_pi_server.py`
 - v0.1（2026-12-04）: 初案。既存コード（`OccupancyGridMapper`、`ArucoVerifier`、`GeoEnvironmentRecorder`）の出力をもとに作成

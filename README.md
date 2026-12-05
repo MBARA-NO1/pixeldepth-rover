@@ -11,6 +11,17 @@
 
 > 今あるAndroidアプリの説明は、末尾の「[現在のAndroidアプリ（実装済み）](#現在のandroidアプリ実装済み)」にまとめています。
 
+> **スマホとPiの通信は [PHONE_PI_INTERFACE.md](PHONE_PI_INTERFACE.md) で取り決め直しました**（2026-12-04）。rosbridge（9090番）ではなく、Pi側の自作ノード `phone_bridge` がWebSocket（`ws://<Pi>:8765/phone`）で直接受けます。時刻のオフセットも、スマホではなくPi側で推定します。この README の1〜4章にある rosbridge、`/phone/odom`・`/phone/imu`、`sand_mapper_*` の記述は当初の案です。通信と座標の決まりは仕様書が優先します。
+
+### 進捗（2026-12-05 時点）
+
+| 項目 | 状態 |
+|---|---|
+| Androidアプリ：Pi連携（仕様書 8章） | 実装済み。実機とテスト用サーバー（`tools/fake_pi_server.py`）で確認済み。ArUco の `markers` 送信は実機で未確認 |
+| Pi：`phone_interfaces`・`phone_bridge`（仕様書 9章 項目1の一部） | 実装済み。ダミーのスマホ（9章 項目2）と自動テストで確認済み。**実機のスマホとはまだ接続していません**。詳細は [pi/README.md](pi/README.md) |
+| Pi：`geo_mapper`（9章 項目1の残り） | 未着手 |
+| Pi：RTK（`ublox_dgnss`・`ntrip_client`）、chrony、Wi-Fiアクセスポイント（9章 項目3〜5） | 未着手 |
+
 ---
 
 ## 1. システム構成
@@ -44,7 +55,7 @@
 | 補正情報 | `ntrip_client`（ROS 2版） | RTCMをF9Pに送ります。トピック名はドライバ側に合わせてリマップします（要確認） |
 | スマホとの通信 | `rosbridge_suite` | WebSocket（9090番ポート）。スマホにROSを入れる必要はありません |
 | センサー統合 | `robot_localization` | `ekf_node` ×2 + `navsat_transform_node` |
-| 表示 | `foxglove_bridge`、RViz2 | PCのFoxglove Studioから、WebSocket（8765番ポート）で接続して表示します |
+| 表示 | `foxglove_bridge`、RViz2 | PCのFoxglove Studioから、WebSocketで接続して表示します。**既定の8765番は `phone_bridge` が使うので、`port:=8766` などに変えて起動します** |
 | 記録 | `rosbag2`（mcap形式） | `ros-jazzy-rosbag2-storage-mcap` |
 | 座標変換・出力 | `pyproj`、`geopandas` | map座標系・UTMを緯度経度に変換し、GeoJSONで出力します（QGISで表示） |
 | 受信機の設定 | u-center（Windows） | 初回だけ使います |
@@ -106,7 +117,7 @@ Host rtkpi
 
 ### 2.4 コードの管理
 
-現在このフォルダーはgitで管理されていません。PCとPiでコードを同期するため、**最初にgitリポジトリにします**。
+gitで管理しています（GitHubのprivateリポジトリ `MBARA-NO1/pixeldepth-rover`。手順は PHONE_PI_INTERFACE.md 9.1）。Pi側のコードは `pi/ros2_ws/src/` 以下に置いています（`phone_interfaces`、`phone_bridge`）。下の構成図は当初の案です。
 
 ```
 （リポジトリのルート）
@@ -177,8 +188,8 @@ Androidでは、時刻合わせに使うNTPサーバーを自由に指定でき�
 各フェーズの完了条件を満たしてから次に進みます。
 
 ### Phase 0：開発環境
-- [ ] gitで管理を始め、`.gitignore` を整える
-- [ ] Pi 5にUbuntu 24.04とROS 2 Jazzyを入れ、SSH（鍵認証）とtmuxを設定する
+- [x] gitで管理を始め、`.gitignore` を整える
+- [ ] Pi 5にUbuntu 24.04とROS 2 Jazzyを入れ、SSH（鍵認証）とtmuxを設定する（2026-12-05：Ubuntu 24.04とJazzyは導入済み。SSHサーバーは動作中だが鍵は未登録、tmuxは未導入）
 - [ ] PCから `ssh rtkpi "ros2 doctor"` がパスワードなしで通る
 - [ ] Foxglove StudioからPiの `foxglove_bridge` に接続できる
 
@@ -193,10 +204,12 @@ Androidでは、時刻合わせに使うNTPサーバーを自由に指定でき�
 **完了条件**：屋外で数分以内にRTK Fixになり、静止しているときの水平方向のばらつきが2cm以内に収まる。
 
 ### Phase 2：スマホとPiの通信
-- [ ] アプリに、rosbridgeのクライアント（OkHttpのWebSocket、自動で再接続）と接続先の設定を追加する
-- [ ] `/phone/odom` と `/phone/imu` を送り、座標変換が正しいか確認する（RViz2でTFの向きを確認）
-- [ ] 時刻同期（上で説明したプローブ方式）を実装し、推定したオフセットと往復時間を画面に表示する
-- [ ] `sand_mapper_msgs` を作り、`/phone/obstacles` と `/phone/aruco` を送る
+当初の rosbridge 案は PHONE_PI_INTERFACE.md に置き換えたので、項目もそれに合わせています。
+- [x] アプリに、Pi連携のクライアント（OkHttpのWebSocket、自動で再接続）と接続先の設定を追加する（`PiLink.kt`）
+- [x] アプリから `hello`／`pose`／`obstacles`／`markers`／`map_reset` を送り、`time_sync_req` に答える（テスト用サーバーで確認。`markers` は実機で未確認）
+- [x] Pi側のメッセージ定義 `phone_interfaces` と、WebSocketサーバー `phone_bridge`（時刻同期、JSON → ROS 2）を作る（ダミーのスマホで確認）
+- [ ] 実機のスマホとPiの `phone_bridge` をつないで確認する
+- [ ] `/phone/pose` の座標変換が正しいか確認する（RViz2で `phone_map` 上の向きを確認）
 
 **完了条件**：スマホを回すと、RViz2で `camera_link` が同じ向きに回る。時刻のずれが10ms以内で安定している。
 
