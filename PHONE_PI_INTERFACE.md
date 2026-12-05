@@ -1,4 +1,4 @@
-# スマホ ⇔ Raspberry Pi インターフェース仕様（v0.6）
+# スマホ ⇔ Raspberry Pi インターフェース仕様（v0.7）
 
 Pixel 6a アプリ（Android 側セッション）と Raspberry Pi 5（ROS 2 Jazzy 側セッション）の取り決めです。
 **両セッションはこのファイルだけを共通の前提とします。** 変更したらバージョンを上げ、末尾の変更履歴に書いてください。
@@ -245,7 +245,8 @@ ARCore の仕様ではフレームのタイムスタンプの時計の基準は�
 - [x] 画面に接続状態と `pi_status` を表示。「Pi連携」ボタン（長押しで URL 設定）
 - [x] 実機で `tools/fake_pi_server.py` と通信テスト（2026-12-04、USB 経由の `adb reverse`）: pose 10.0 Hz、obstacles 約 1.7 Hz、時刻同期の往復 2〜5 ms、アプリ再開時の `map_reset`、サーバー再起動後の自動再接続を確認
 - [x] ArUco マーカー（ID 334、810）を映して `markers` を確認（2026-12-05）: 約 1.5 Hz（obstacles と同じ）、ID は正しく、位置はもっともらしい値。`observations` 2→198 の間で位置の動きは 1 cm 以内、`spread_m` 0.015 m
-- [ ] `PiLink.DEFAULT_URL` を `ws://192.168.50.1:8765/phone` に変える（v0.6。それまではアプリで長押しして URL を変更）
+- [x] `PiLink.DEFAULT_URL` を `ws://192.168.50.1:8765/phone` に変える（v0.6）。保存済みの URL があるアプリは、長押しの画面で既定値に戻す
+- [x] Pi 連携の通信は Wi-Fi に固定（AP にインターネットがなくても、モバイルデータ側に流れない）。研究室の Wi-Fi で確認済み、AP での確認はまだ
 - [ ] Pi のアドレスが決まったら cleartext の許可をそのホストに絞る（v0.6 で AP 側は `192.168.50.1` に決定。研究室の Wi-Fi で試すときのアドレスも考慮する）
 
 **Pi なしでのテスト:** `pip install websockets` を入れて `python tools/fake_pi_server.py` を PC で起動します。
@@ -295,6 +296,7 @@ mkdir -p ~/ros2_ws/src && ln -s ~/pixeldepth-rover/pi/ros2_ws/src/* ~/ros2_ws/sr
 ---
 
 ## 変更履歴
+- v0.7（2026-12-05）: Android 側の進捗（既定の接続先を `192.168.50.1` に変更、Pi 連携の通信を Wi-Fi に固定）。JSON の形式は変更なし
 - v0.6（2026-12-05）: Pi の AP のアドレスを `192.168.4.1` から `192.168.50.1` に変更（研究室の Wi-Fi と重なるため）。SSID。実機のスマホと `phone_bridge` の接続確認の結果。JSON の形式は変更なし
 - v0.5（2026-12-05）: `ground.source` を英字の固定値（`RANSAC` / `MOUNT_PRIOR`）に変更。`pose` の観測時刻が増え続けることを保証。`markers` の実機確認の結果
 - v0.4（2026-12-05）: Pi 側の進捗を反映（`phone_interfaces`・`phone_bridge` を実装し、ダミーのスマホで確認）。ROS トピック一覧の参照先を追記。プロトコル（JSON の形式）は変更なし

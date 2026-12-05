@@ -35,7 +35,7 @@ internal data class PiStatus(
  * - `time_sync_req` is answered directly on OkHttp's reader thread, with the receive time taken first.
  * - If the socket's send queue grows (slow Wi-Fi), poses are dropped first; obstacles/markers are kept.
  * - The socket is bound to the Wi-Fi network. The Pi's access point has no internet, and Android then keeps
- *   mobile data as the default network, so an unbound socket to 192.168.4.1 would go out over mobile data.
+ *   mobile data as the default network, so an unbound socket to the Pi would go out over mobile data.
  */
 internal class PiLink(
     context: Context,
@@ -341,7 +341,7 @@ internal class PiLink(
         // ground.source values (machine-readable; the on-screen text is GroundEstimate.source).
         const val GROUND_SOURCE_RANSAC = "RANSAC"
         const val GROUND_SOURCE_MOUNT_PRIOR = "MOUNT_PRIOR"
-        const val DEFAULT_URL = "ws://192.168.4.1:8765/phone"
+        const val DEFAULT_URL = "ws://192.168.50.1:8765/phone"
         private const val MIN_RETRY_MS = 1000L
         private const val MAX_RETRY_MS = 10_000L
         private const val MAX_QUEUE_BYTES = 256L * 1024L
