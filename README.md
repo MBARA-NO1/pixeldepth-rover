@@ -13,14 +13,15 @@
 
 > **スマホとPiの通信は [PHONE_PI_INTERFACE.md](PHONE_PI_INTERFACE.md) で取り決め直しました**（2026-12-04）。rosbridge（9090番）ではなく、Pi側の自作ノード `phone_bridge` がWebSocket（`ws://<Pi>:8765/phone`）で直接受けます。時刻のオフセットも、スマホではなくPi側で推定します。この README の1〜4章にある rosbridge、`/phone/odom`・`/phone/imu`、`sand_mapper_*` の記述は当初の案です。通信と座標の決まりは仕様書が優先します。
 
-### 進捗（2026-12-05 時点、仕様 v0.5）
+### 進捗（2026-12-05 時点、仕様 v0.6）
 
 | 項目 | 状態 |
 |---|---|
 | Androidアプリ：Pi連携（仕様書 8章） | 実装済み。実機とテスト用サーバー（`tools/fake_pi_server.py`）で確認済み（ArUco の `markers` も 2026-12-05 に実機で確認） |
-| Pi：`phone_interfaces`・`phone_bridge`（仕様書 9章 項目1の一部） | 実装済み。ダミーのスマホ（9章 項目2）と自動テストで確認済み。**実機のスマホとはまだ接続していません**。詳細は [pi/README.md](pi/README.md) |
+| Pi：`phone_interfaces`・`phone_bridge`（仕様書 9章 項目1の一部） | 実装済み。ダミーのスマホ（9章 項目2）、自動テスト、実機のスマホ（研究室の Wi-Fi 経由）で確認済み。詳細は [pi/README.md](pi/README.md) |
 | Pi：`geo_mapper`（9章 項目1の残り） | 未着手 |
-| Pi：RTK（`ublox_dgnss`・`ntrip_client`）、chrony、Wi-Fiアクセスポイント（9章 項目3〜5） | 未着手 |
+| Pi：Wi-Fiアクセスポイント（9章 項目5、`192.168.50.1`） | 切り替えスクリプトと戻す手順は用意済み。**まだ切り替えていません**（研究室の Wi-Fi 以外の経路がないため） |
+| Pi：RTK（`ublox_dgnss`・`ntrip_client`）、chrony（9章 項目3〜4） | 未着手 |
 
 ---
 
@@ -139,9 +140,9 @@ gitで管理しています（GitHubのprivateリポジトリ `MBARA-NO1/pixelde
 | 場面 | 構成 |
 |---|---|
 | 机上での開発 | PC・Pi・スマホを同じルーターに接続します |
-| 現地 | **PiをWi-Fiアクセスポイントにします**（`nmcli device wifi hotspot ifname wlan0 ssid sandmap password ...`）。スマホとPCはそこに接続し、補正情報（NTRIP）は、スマホのテザリングやUSBドングルなど別の回線で取ります。基準局を自分で立てる場合は、無線機でRTCMを受け取る方法もあります |
+| 現地 | **PiをWi-Fiアクセスポイントにします**（`192.168.50.1`。手順と、研究室の Wi-Fi に戻す方法は [pi/README.md](pi/README.md)）。スマホとPCはそこに接続し、補正情報（NTRIP）は、スマホのテザリングやUSBドングルなど別の回線で取ります。基準局を自分で立てる場合は、無線機でRTCMを受け取る方法もあります |
 
-アプリでは、接続先のURL（例：`ws://rtkpi.local:9090`）を設定画面で変えられるようにします。
+アプリでは、接続先のURL（例：`ws://192.168.50.1:8765/phone`）を「Pi連携」ボタンの長押しで変えられます。
 
 ---
 
@@ -208,7 +209,7 @@ Androidでは、時刻合わせに使うNTPサーバーを自由に指定でき�
 - [x] アプリに、Pi連携のクライアント（OkHttpのWebSocket、自動で再接続）と接続先の設定を追加する（`PiLink.kt`）
 - [x] アプリから `hello`／`pose`／`obstacles`／`markers`／`map_reset` を送り、`time_sync_req` に答える（実機とテスト用サーバーで確認）
 - [x] Pi側のメッセージ定義 `phone_interfaces` と、WebSocketサーバー `phone_bridge`（時刻同期、JSON → ROS 2）を作る（ダミーのスマホで確認）
-- [ ] 実機のスマホとPiの `phone_bridge` をつないで確認する
+- [x] 実機のスマホとPiの `phone_bridge` をつないで確認する（2026-12-05、研究室の Wi-Fi 経由）
 - [ ] `/phone/pose` の座標変換が正しいか確認する（RViz2で `phone_map` 上の向きを確認）
 
 **完了条件**：スマホを回すと、RViz2で `camera_link` が同じ向きに回る。時刻のずれが10ms以内で安定している。

@@ -1,9 +1,9 @@
-# スマホ ⇔ Raspberry Pi インターフェース仕様（v0.5）
+# スマホ ⇔ Raspberry Pi インターフェース仕様（v0.6）
 
 Pixel 6a アプリ（Android 側セッション）と Raspberry Pi 5（ROS 2 Jazzy 側セッション）の取り決めです。
 **両セッションはこのファイルだけを共通の前提とします。** 変更したらバージョンを上げ、末尾の変更履歴に書いてください。
 
-- 状態: Android 側は実装済みで、実機（Pixel 6a）とテスト用サーバーで通信を確認済み。Pi 側は `phone_interfaces` と `phone_bridge` を実装し、ダミーのスマホで確認済み（実機のスマホとは未接続）。`geo_mapper` は未実装（9章）
+- 状態: Android 側は実装済みで、実機（Pixel 6a）とテスト用サーバーで通信を確認済み。Pi 側は `phone_interfaces` と `phone_bridge` を実装し、ダミーのスマホと実機（研究室の Wi-Fi 経由）で確認済み。`geo_mapper` と Wi-Fi アクセスポイントへの切り替えはまだ（9章）
 - 対象: Pixel 6a アプリ（ARCore Depth / ArUco / 床障害物マップ）、Pi 5（Ubuntu 24.04、ROS 2 Jazzy、simpleRTK2B = u-blox ZED-F9P）
 - 利用環境: 屋外の砂地。スマホは地面から約 0.40 m の高さに固定
 
@@ -30,7 +30,10 @@ Pixel 6a アプリ（Android 側セッション）と Raspberry Pi 5（ROS 2 Jaz
 
 - **方式:** WebSocket、テキストフレーム、1メッセージ = 1 JSON オブジェクト（UTF-8）
 - **サーバ:** Pi 側の ROS 2 ノード `phone_bridge`
-- **URL:** `ws://192.168.4.1:8765/phone`（Pi 5 を Wi-Fi アクセスポイントにした場合。IP はアプリの設定で変更可能にする）
+- **URL:** `ws://192.168.50.1:8765/phone`（Pi 5 を Wi-Fi アクセスポイントにした場合。IP はアプリの設定で変更可能にする）
+  - v0.5 までは `192.168.4.1` でしたが、研究室の Wi-Fi（`icee-ds-student`）が `192.168.4.0/24` で、ルーター自体が `192.168.4.1` のため変更しました。Pi が有線などで研究室にもつながっているときにアドレスが重なるのを避けるためです
+  - AP の SSID は `rover-d-link`。パスワードはリポジトリに入れず、Pi の `~/.config/pixeldepth-rover/wifi_ap.env` にだけ置きます
+  - AP にはインターネットへの出口がありません（スマホ側は Wi-Fi のネットワークにソケットを結び付けて送る）
 - **クライアント:** スマホ。切断されたら 1 → 2 → 4 秒…（最大 10 秒）の間隔で自動再接続する
 - **相手の生存確認:** スマホは最低 1 Hz で `pose` を送る。Pi は 3 秒受信がなければ「スマホ切断」と判断する
 - **前方互換:** 受信側は、知らないフィールドや `type` を無視する（エラーにしない）
@@ -242,7 +245,8 @@ ARCore の仕様ではフレームのタイムスタンプの時計の基準は�
 - [x] 画面に接続状態と `pi_status` を表示。「Pi連携」ボタン（長押しで URL 設定）
 - [x] 実機で `tools/fake_pi_server.py` と通信テスト（2026-12-04、USB 経由の `adb reverse`）: pose 10.0 Hz、obstacles 約 1.7 Hz、時刻同期の往復 2〜5 ms、アプリ再開時の `map_reset`、サーバー再起動後の自動再接続を確認
 - [x] ArUco マーカー（ID 334、810）を映して `markers` を確認（2026-12-05）: 約 1.5 Hz（obstacles と同じ）、ID は正しく、位置はもっともらしい値。`observations` 2→198 の間で位置の動きは 1 cm 以内、`spread_m` 0.015 m
-- [ ] Pi のアドレスが決まったら cleartext の許可をそのホストに絞る
+- [ ] `PiLink.DEFAULT_URL` を `ws://192.168.50.1:8765/phone` に変える（v0.6。それまではアプリで長押しして URL を変更）
+- [ ] Pi のアドレスが決まったら cleartext の許可をそのホストに絞る（v0.6 で AP 側は `192.168.50.1` に決定。研究室の Wi-Fi で試すときのアドレスも考慮する）
 
 **Pi なしでのテスト:** `pip install websockets` を入れて `python tools/fake_pi_server.py` を PC で起動します。
 - USB 接続なら `adb reverse tcp:8765 tcp:8765` を実行し、アプリの接続先を `ws://127.0.0.1:8765/phone` にする（Wi-Fi やファイアウォールの影響を受けない）
@@ -257,10 +261,12 @@ ARCore の仕様ではフレームのタイムスタンプの時計の基準は�
    - [ ] `geo_mapper`
 2. ダミーのスマホクライアント（このファイルの JSON 例を送る Python スクリプト）でテストする。スマホなしで開発を進めるため
    - [x] `ros2 run phone_bridge dummy_phone`（2026-12-05）。pose 10 Hz、obstacles 2 Hz、時刻同期（localhost で往復 1 ms 以下）、`map_reset`、トラッキング喪失、3 秒のタイムアウトと再接続を確認。自動テストは `colcon test --packages-select phone_bridge`
-   - [ ] 実機のスマホと `phone_bridge` の接続
+   - [x] 実機のスマホと `phone_bridge` の接続（2026-12-05、研究室の Wi-Fi 経由。Pi のログで確認）: pose 10.0 Hz、obstacles・markers 約 1.7 Hz、時刻同期の往復 約 5 ms、オフセットのばらつき 1〜2 ms、`map_reset` も反映
 3. [ ] `ublox_dgnss` と `ntrip_client` の起動用 launch ファイルを作る
 4. [ ] chrony と GNSS による時刻同期を設定する
-5. [ ] hostapd などで Pi を Wi-Fi アクセスポイントにする（192.168.4.1）
+5. [ ] Pi を Wi-Fi アクセスポイントにする（192.168.50.1、v0.6 で変更）
+   - [x] NetworkManager で切り替えるスクリプト `pi/network/wifi_ap.sh` と、元に戻す手順（`pi/README.md`）を用意（2026-12-05）
+   - [ ] 実際に切り替える。内蔵 Wi-Fi を AP にすると研究室の Wi-Fi から外れるので、先に有線 LAN か USB Wi-Fi アダプターで別の経路を確保する（2026-12-05 時点ではどちらもなし）
 
 `phone_bridge` の実行には `sudo apt install python3-websockets`（Ubuntu 24.04 では 10.4）が必要です。
 
@@ -289,6 +295,7 @@ mkdir -p ~/ros2_ws/src && ln -s ~/pixeldepth-rover/pi/ros2_ws/src/* ~/ros2_ws/sr
 ---
 
 ## 変更履歴
+- v0.6（2026-12-05）: Pi の AP のアドレスを `192.168.4.1` から `192.168.50.1` に変更（研究室の Wi-Fi と重なるため）。SSID。実機のスマホと `phone_bridge` の接続確認の結果。JSON の形式は変更なし
 - v0.5（2026-12-05）: `ground.source` を英字の固定値（`RANSAC` / `MOUNT_PRIOR`）に変更。`pose` の観測時刻が増え続けることを保証。`markers` の実機確認の結果
 - v0.4（2026-12-05）: Pi 側の進捗を反映（`phone_interfaces`・`phone_bridge` を実装し、ダミーのスマホで確認）。ROS トピック一覧の参照先を追記。プロトコル（JSON の形式）は変更なし
 - v0.3（2026-12-04）: 実機テストの結果を反映。観測時刻を ARCore の撮影時刻に変更し `t_source` を追加。再開時の `hello` と `map_reset` の順番、テスト手順
