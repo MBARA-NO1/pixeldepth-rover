@@ -1,0 +1,15 @@
+# phone_bridge parameters (PHONE_PI_INTERFACE.md)
+phone_bridge:
+  ros__parameters:
+    host: "0.0.0.0"
+    port: 8765
+    path: "/phone"
+    frame_id: "phone_map"
+    rx_timeout_s: 3.0          # section 2: no message for 3 s -> phone disconnected
+    time_sync_period_s: 1.0    # 4.6
+    pi_status_period_s: 1.0    # 4.7
+    pi_status_max_age_s: 3.0   # older /pi/status -> send rtk "none"
+    time_sync_window: 30       # section 5: last N samples ...
+    time_sync_best: 5          # ... of which the ones with the smallest RTT are used
+    stats_period_s: 10.0       # rate / offset log line; 0 = off
+    antenna_to_camera: [0.0, 0.0, 0.0]   # 6.4: forward, right, up (m) - measure on the vehicle
