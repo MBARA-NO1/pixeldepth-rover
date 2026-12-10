@@ -1,0 +1,14 @@
+# ublox_dgnss_node のパラメータ（ZED-F9P、ローバー）。キーは u-blox の CFG 名
+# 航法解は 5 Hz（測定 200 ms ごと × 1）。F9P の RTK は衛星系の数によって上限が 7〜20 Hz
+/**:
+  ros__parameters:
+    DEVICE_FAMILY: F9P
+    DEVICE_SERIAL_STRING: ""          # 複数つなぐときだけ指定
+    CFG_USBOUTPROT_NMEA: false
+    CFG_RATE_MEAS: 200                # ms
+    CFG_RATE_NAV: 1                   # 測定何回ごとに航法解を出すか
+    CFG_MSGOUT_UBX_NAV_HPPOSLLH_USB: 1
+    CFG_MSGOUT_UBX_NAV_PVT_USB: 1     # 衛星数、時刻、速度
+    CFG_MSGOUT_UBX_NAV_COV_USB: 1     # /fix の共分散に使われる
+    CFG_MSGOUT_UBX_NAV_STATUS_USB: 5  # 1 Hz
+    CFG_MSGOUT_UBX_RXM_RTCM_USB: 1    # 受け取った RTCM の確認用

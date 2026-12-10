@@ -1,0 +1,3 @@
+# u-blox の USB 受信機（ublox_dgnss は libusb で直接開くので、一般ユーザーに書き込み権限が必要）
+# インストール: sudo cp 99-ublox-gnss.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger
+SUBSYSTEM=="usb", ATTRS{idVendor}=="1546", ATTRS{idProduct}=="01a9", MODE="0664", GROUP="plugdev"

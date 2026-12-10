@@ -1,0 +1,11 @@
+# NTRIP の接続先の例。~/.config/pixeldepth-rover/ntrip.yaml にコピーして書き換える（パーミッション 600）
+# パスワードを含むので、実際の値はリポジトリに入れない
+/**:
+  ros__parameters:
+    use_https: false
+    host: ntrip.example.com
+    port: 2101
+    mountpoint: MOUNTPOINT
+    username: user
+    password: password
+    maxage_conn: 30     # この秒数 RTCM が来なければ再接続
