@@ -1,22 +1,36 @@
-"""Dummy phone client (PHONE_PI_INTERFACE.md 9, item 2): talks to phone_bridge like the Pixel 6a app.
+"""Dummy phone (PHONE_PI_INTERFACE.md 9, item 2): a ROS 2 node that publishes what the Pixel 6a
+app publishes (spec v0.8: the phone is a ROS 2 node).
 
-Sends hello, pose (10 Hz), obstacles (2 Hz) and markers (2 Hz) in the shape of the spec's JSON
-examples, answers time_sync_req at once and reconnects 1 -> 2 -> 4 ... (max 10) s after a
-disconnect. The vehicle drives a slow right-hand curve from the local map origin; obstacles and one
-ArUco marker (id 17) sit at fixed local positions. Scenario options inject the events the Pi has
-to handle (map reset, tracking loss, silence, no compass).
+Publishes hello and map_epoch (latched), pose / compass_heading / ground (10 Hz), obstacles (2 Hz)
+and markers (2 Hz) on /phone/..., answers /phone/time_sync_req at once and stamps its messages
+with the latest /phone/time_offset, like PiLink.kt. The vehicle drives a slow right-hand curve
+from the local map origin; obstacles and one ArUco marker (id 17) sit at fixed local positions.
+Scenario options inject the events the Pi has to handle (map reset, tracking loss, silence, no
+compass).
 
-Needs only Python and websockets (no ROS), so it also runs on a PC:
-    ros2 run phone_bridge dummy_phone --url ws://127.0.0.1:8765/phone --duration 20
+    ros2 run phone_bridge dummy_phone --duration 20
 """
 import argparse
-import asyncio
 import collections
 import json
 import math
 import time
 
-import websockets
+import rclpy
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from std_msgs.msg import Header
+
+from geometry_msgs.msg import PoseStamped
+from phone_interfaces.msg import (CompassHeading, GroundEstimate, MapEpoch, MarkerArray,
+                                  ObstacleArray, PhoneHello, PiStatus, TimeOffset,
+                                  TimeSyncRequest, TimeSyncResponse)
+
+from . import convert
+
+LATCHED = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                     reliability=ReliabilityPolicy.RELIABLE)
+OFFSET_MAX_AGE_S = 30.0   # like PiLink.kt: an older /phone/time_offset is not used
 
 LAG_NS = 165_000_000   # observation time = ARCore capture, about 165 ms before update() (3.2)
 
@@ -40,13 +54,13 @@ def wrap_deg(a):
     return (a + 180.0) % 360.0 - 180.0
 
 
-class DummyPhone:
+class DummyPhone(Node):
 
-    def __init__(self, url, duration=None, rate_hz=10.0, obstacles_hz=2.0, markers_hz=2.0,
+    def __init__(self, duration=None, rate_hz=10.0, obstacles_hz=2.0, markers_hz=2.0,
                  speed_mps=0.3, yaw_rate_dps=3.0, heading_offset_deg=90.0, clock_offset_s=0.0,
                  map_reset_at=None, tracking_loss=None, silence=None, no_compass=False,
                  verbose=True):
-        self.url = url
+        super().__init__('dummy_phone')
         self.duration = duration
         self.rate_hz = rate_hz
         self.obstacles_every = max(1, round(rate_hz / obstacles_hz))
@@ -67,9 +81,35 @@ class DummyPhone:
         self.sent = collections.Counter()
         self.received = collections.Counter()
         self.last_pi_status = None
-        self.connections = 0
-        self._t0 = None
+        self.offset = None        # (TimeOffset, time.monotonic())
+        self.done = False
+        self._t0 = time.monotonic()
         self._map_reset_done = False
+        self._seq = 0
+        self._tick = 0
+        self._last_step = time.monotonic()
+        self._was_silent = False
+
+        pub = self.create_publisher
+        self._pub = {
+            'hello': pub(PhoneHello, 'phone/hello', LATCHED),
+            'map_epoch': pub(MapEpoch, 'phone/map_epoch', LATCHED),
+            'pose': pub(PoseStamped, 'phone/pose', 10),
+            'compass_heading': pub(CompassHeading, 'phone/compass_heading', 10),
+            'ground': pub(GroundEstimate, 'phone/ground', 10),
+            'obstacles': pub(ObstacleArray, 'phone/obstacles', 10),
+            'markers': pub(MarkerArray, 'phone/markers', 10),
+            'time_sync_resp': pub(TimeSyncResponse, 'phone/time_sync_resp', 10),
+        }
+        self.create_subscription(TimeSyncRequest, 'phone/time_sync_req', self._on_req, 10)
+        self.create_subscription(TimeOffset, 'phone/time_offset', self._on_offset, 10)
+        self.create_subscription(PiStatus, 'pi/status', self._on_pi_status, 10)
+
+        hello = self.hello(0)
+        header, stamp = self._stamps(hello)
+        self._emit('hello', convert.hello_msg(hello, header, stamp))
+        self._emit('map_epoch', MapEpoch(header=header, map_epoch=self.epoch, reason='hello'))
+        self.create_timer(1.0 / rate_hz, self._on_timer)
 
     # ---- clocks and scenario ----
 
@@ -102,8 +142,7 @@ class DummyPhone:
         m.update({'device': 'dummy_phone', 'app_version': 'dummy-1',
                   'config': {'mount_height_m': 0.40, 'map_cell_m': 0.10,
                              'aruco_dictionary': 'DICT_7X7_1000', 'aruco_side_m': 0.20,
-                             'max_mapping_range_m': RANGE_M},
-                  'x_future_field': 'ignored by the Pi'})   # forward compatibility (2)
+                             'max_mapping_range_m': RANGE_M}})
         return m
 
     def pose(self, seq):
@@ -175,114 +214,107 @@ class DummyPhone:
         self.x = self.fwd = self.yaw = 0.0
         self.marker_obs.clear()
 
-    # ---- connection ----
+        # ---- ROS ----
 
-    async def run(self):
-        """Connect, stream, reconnect with backoff (2) until `duration` is over. Returns stats."""
-        self._t0 = time.monotonic()
-        backoff = 1.0
-        while not self._done():
-            try:
-                async with websockets.connect(self.url, open_timeout=5, close_timeout=2,
-                                              ping_interval=None) as ws:
-                    self.connections += 1
-                    backoff = 1.0
-                    self.log(f'connected to {self.url}')
-                    await self._session(ws)
-                    if self._done():
-                        break
-            except (OSError, asyncio.TimeoutError, websockets.WebSocketException) as e:
-                self.log(f'connection failed/lost: {type(e).__name__}: {e}')
-            if self._done():
-                break
-            wait = backoff if self.duration is None else min(
-                backoff, max(0.0, self.duration - self.elapsed()))
-            self.log(f'reconnect in {wait:.0f} s')
-            await asyncio.sleep(wait)
-            backoff = min(backoff * 2, 10.0)
-        return self.stats()
+    def _offset_ns(self):
+        """Latest valid clock offset from phone_bridge, or None (too old or not valid yet)."""
+        if self.offset is None:
+            return None
+        msg, at = self.offset
+        if not msg.valid or time.monotonic() - at > OFFSET_MAX_AGE_S:
+            return None
+        return msg.offset_ns
+
+    def _stamps(self, m):
+        """(Header, PhoneStamp) like PiLink.kt: observation time on the Pi clock when synced,
+        else the phone wall clock."""
+        offset = self._offset_ns()
+        ns = m['t_unix_ms'] * 1_000_000 if offset is None else m['t_mono_ns'] + offset
+        header = Header(stamp=convert.ns_to_time(ns), frame_id='phone_map')
+        return header, convert.phone_stamp(m, offset is not None)
+
+    def _emit(self, kind, msg):
+        self._pub[kind].publish(msg)
+        self.sent[kind] += 1
+
+    def _on_req(self, msg):
+        rx_mono, rx_unix_ms = self.now_mono(), time.time_ns() // 1_000_000
+        self.received['time_sync_req'] += 1
+        if self._in(self.silence):
+            return
+        self._emit('time_sync_resp', TimeSyncResponse(
+            id=msg.id, pi_t1_ns=msg.pi_t1_ns, phone_mono_ns=rx_mono, phone_unix_ms=rx_unix_ms))
+
+    def _on_offset(self, msg):
+        self.received['time_offset'] += 1
+        self.offset = (msg, time.monotonic())
+
+    def _on_pi_status(self, msg):
+        self.received['pi_status'] += 1
+        if self.last_pi_status is None:
+            self.log(f'pi_status {msg}')
+        self.last_pi_status = msg
+
+    def _on_timer(self):
+        if self.done:
+            return
+        if self._done():
+            self.done = True
+            return
+        now = time.monotonic()
+        self.step(now - self._last_step)
+        self._last_step = now
+        self._tick += 1
+        if self._in(self.silence):
+            if not self._was_silent:
+                self.log('silent (sending nothing)')
+            self._was_silent = True
+            return
+        if self._was_silent:
+            self.log('talking again')
+            self._was_silent = False
+        if (self.map_reset_at is not None and not self._map_reset_done
+                and self.elapsed() >= self.map_reset_at):
+            self._map_reset_done = True
+            self.reset_map()
+            self._seq += 1
+            header, _ = self._stamps(self._common('map_reset', self._seq, lag_ns=0))
+            self._emit('map_epoch', MapEpoch(header=header, map_epoch=self.epoch,
+                                             reason='map_reset_by_user'))
+            self.log(f'map_reset -> epoch {self.epoch}')
+        self._seq += 1
+        p = self.pose(self._seq)
+        header, stamp = self._stamps(p)
+        compass = convert.compass_msg(p, header, stamp)
+        pose = convert.pose_msg(p, header)
+        if pose is not None:
+            self._emit('pose', pose)
+            ground = convert.ground_msg(p, header, stamp)
+            if ground is not None:
+                self._emit('ground', ground)
+        if compass is not None:
+            self._emit('compass_heading', compass)
+        if self._tick % self.obstacles_every == 0 and self.tracking():
+            self._seq += 1
+            o = self.obstacles(self._seq)
+            self._emit('obstacles', convert.obstacles_msg(o, *self._stamps(o)))
+        if self._tick % self.markers_every == 0 and self.tracking():
+            m = self.markers(self._seq + 1)
+            if m is not None:
+                self._seq += 1
+                self._emit('markers', convert.markers_msg(m, *self._stamps(m)))
 
     def _done(self):
         return self.duration is not None and self.elapsed() >= self.duration
-
-    async def _send(self, ws, msg):
-        await ws.send(json.dumps(msg))
-        self.sent[msg['type']] += 1
-
-    async def _session(self, ws):
-        seq = 0
-        await self._send(ws, self.hello(seq))
-        await self._send(ws, {'v': 1, 'type': 'x_future_type', 'note': 'must be ignored'})
-        rx = asyncio.ensure_future(self._receiver(ws))
-        tick = 0
-        period = 1.0 / self.rate_hz
-        next_t = time.monotonic()
-        last = time.monotonic()
-        was_silent = False
-        try:
-            while not self._done():
-                next_t += period
-                await asyncio.sleep(max(0.0, next_t - time.monotonic()))
-                if rx.done():
-                    rx.result()   # re-raise ConnectionClosed
-                    return
-                now = time.monotonic()
-                self.step(now - last)
-                last = now
-                tick += 1
-                if self._in(self.silence):
-                    if not was_silent:
-                        self.log('silent (sending nothing)')
-                    was_silent = True
-                    continue
-                if was_silent:
-                    self.log('talking again')
-                    was_silent = False
-                if (self.map_reset_at is not None and not self._map_reset_done
-                        and self.elapsed() >= self.map_reset_at):
-                    self._map_reset_done = True
-                    self.reset_map()
-                    seq += 1
-                    await self._send(ws, {**self._common('map_reset', seq, lag_ns=0),
-                                          'reason': 'map_reset_by_user'})
-                    self.log(f'map_reset -> epoch {self.epoch}')
-                seq += 1
-                await self._send(ws, self.pose(seq))
-                if tick % self.obstacles_every == 0:
-                    seq += 1
-                    await self._send(ws, self.obstacles(seq))
-                if tick % self.markers_every == 0:
-                    m = self.markers(seq + 1)
-                    if m is not None:
-                        seq += 1
-                        await self._send(ws, m)
-        finally:
-            rx.cancel()
-
-    async def _receiver(self, ws):
-        async for text in ws:
-            msg = json.loads(text)
-            kind = msg.get('type')
-            self.received[kind] += 1
-            if kind == 'time_sync_req':
-                if self._in(self.silence):
-                    continue
-                await ws.send(json.dumps({
-                    'v': 1, 'type': 'time_sync_resp', 'id': msg['id'], 'pi_t1_ns': msg['pi_t1_ns'],
-                    'phone_mono_ns': self.now_mono(), 'phone_unix_ms': time.time_ns() // 1_000_000}))
-                self.sent['time_sync_resp'] += 1
-            elif kind == 'pi_status':
-                if self.last_pi_status is None:
-                    self.log(f'pi_status {msg}')
-                self.last_pi_status = msg
 
     def expected_offset_ns(self):
         """What the Pi should estimate: Pi realtime clock - this phone's mono clock."""
         return time.time_ns() - self.now_mono()
 
     def stats(self):
-        return {'connections': self.connections, 'sent': dict(self.sent),
-                'received': dict(self.received), 'last_pi_status': self.last_pi_status,
+        s = self.last_pi_status
+        return {'sent': dict(self.sent), 'received': dict(self.received),
+                'last_pi_status': None if s is None else {'rtk': s.rtk, 'sats': s.sats},
                 'map_epoch': self.epoch, 'expected_offset_ns': self.expected_offset_ns()}
 
 
@@ -295,7 +327,6 @@ def _window(text):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
-    ap.add_argument('--url', default='ws://127.0.0.1:8765/phone')
     ap.add_argument('--duration', type=float, default=None, help='seconds (default: forever)')
     ap.add_argument('--rate', type=float, default=10.0, help='pose rate (Hz)')
     ap.add_argument('--obstacles-rate', type=float, default=2.0)
@@ -310,20 +341,25 @@ def main(argv=None):
     ap.add_argument('--tracking-loss', default=None, metavar='START:LEN',
                     help='tracking false for LEN s from START s')
     ap.add_argument('--silence', default=None, metavar='START:LEN',
-                    help='send nothing for LEN s from START s (Pi should time out after 3 s)')
+                    help='publish and answer nothing for LEN s from START s '
+                         '(phone_bridge reports disconnected after 3 s)')
     ap.add_argument('--no-compass', action='store_true')
     ap.add_argument('--quiet', action='store_true')
     a = ap.parse_args(argv)
-    phone = DummyPhone(a.url, duration=a.duration, rate_hz=a.rate, obstacles_hz=a.obstacles_rate,
+    rclpy.init()
+    phone = DummyPhone(duration=a.duration, rate_hz=a.rate, obstacles_hz=a.obstacles_rate,
                        markers_hz=a.markers_rate, speed_mps=a.speed, yaw_rate_dps=a.yaw_rate,
                        heading_offset_deg=a.heading_offset, clock_offset_s=a.clock_offset,
                        map_reset_at=a.map_reset_at, tracking_loss=_window(a.tracking_loss),
                        silence=_window(a.silence), no_compass=a.no_compass, verbose=not a.quiet)
     try:
-        stats = asyncio.run(phone.run())
+        while rclpy.ok() and not phone.done:
+            rclpy.spin_once(phone, timeout_sec=0.1)
     except KeyboardInterrupt:
-        stats = phone.stats()
-    print(json.dumps(stats, ensure_ascii=False, indent=1))
+        pass
+    print(json.dumps(phone.stats(), ensure_ascii=False, indent=1))
+    phone.destroy_node()
+    rclpy.try_shutdown()
 
 
 if __name__ == '__main__':

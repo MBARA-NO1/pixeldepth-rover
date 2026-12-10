@@ -11,14 +11,14 @@
 
 > 今あるAndroidアプリの説明は、末尾の「[現在のAndroidアプリ（実装済み）](#現在のandroidアプリ実装済み)」にまとめています。
 
-> **スマホとPiの通信は [PHONE_PI_INTERFACE.md](PHONE_PI_INTERFACE.md) で取り決め直しました**（2026-12-04）。rosbridge（9090番）ではなく、Pi側の自作ノード `phone_bridge` がWebSocket（`ws://<Pi>:8765/phone`）で直接受けます。時刻のオフセットも、スマホではなくPi側で推定します。この README の1〜4章にある rosbridge、`/phone/odom`・`/phone/imu`、`sand_mapper_*` の記述は当初の案です。通信と座標の決まりは仕様書が優先します。
+> **スマホとPiの通信は [PHONE_PI_INTERFACE.md](PHONE_PI_INTERFACE.md) で取り決め直しました**（2026-12-04、v0.8 で 2026-12-10 に再変更）。rosbridge（9090番）ではなく、スマホのアプリ自身が [jros2](https://github.com/ihmcrobotics/jros2) で ROS 2 ノードになり、`/phone/pose` などを直接出します（v0.7 までは Pi の `phone_bridge` が WebSocket で受けていました）。時刻のオフセットは Pi 側の `phone_bridge` が推定します。この README の1〜4章にある rosbridge、`/phone/odom`・`/phone/imu`、`sand_mapper_*` の記述は当初の案です。通信と座標の決まりは仕様書が優先します。
 
-### 進捗（2026-12-05 時点、仕様 v0.6）
+### 進捗（2026-12-10 時点、仕様 v0.8）
 
 | 項目 | 状態 |
 |---|---|
-| Androidアプリ：Pi連携（仕様書 8章） | 実装済み。実機とテスト用サーバー（`tools/fake_pi_server.py`）で確認済み（ArUco の `markers` も 2026-12-05 に実機で確認） |
-| Pi：`phone_interfaces`・`phone_bridge`（仕様書 9章 項目1の一部） | 実装済み。ダミーのスマホ（9章 項目2）、自動テスト、実機のスマホ（研究室の Wi-Fi 経由）で確認済み。詳細は [pi/README.md](pi/README.md) |
+| Androidアプリ：Pi連携（仕様書 8章） | 実装済み。v0.8 で jros2（ROS 2）に置き換え、実機と Pi（rover-d、研究室の Wi-Fi）で確認済み（2026-12-10） |
+| Pi：`phone_interfaces`・`phone_bridge`（仕様書 9章 項目1の一部） | 実装済み。v0.8 で `phone_bridge` は時刻同期と生存確認だけになった。ダミーのスマホ（9章 項目2）、自動テスト、実機のスマホ（研究室の Wi-Fi 経由）で確認済み。詳細は [pi/README.md](pi/README.md) |
 | Pi：`geo_mapper`（9章 項目1の残り） | 未着手 |
 | Pi：Wi-Fiアクセスポイント（9章 項目5、`192.168.50.1`） | 切り替えスクリプトと戻す手順は用意済み。**まだ切り替えていません**（研究室の Wi-Fi 以外の経路がないため） |
 | Pi：RTK（`ublox_dgnss`・`ntrip_client`）、chrony（9章 項目3〜4） | 未着手 |
@@ -142,7 +142,7 @@ gitで管理しています（GitHubのprivateリポジトリ `MBARA-NO1/pixelde
 | 机上での開発 | PC・Pi・スマホを同じルーターに接続します |
 | 現地 | **PiをWi-Fiアクセスポイントにします**（`192.168.50.1`。手順と、研究室の Wi-Fi に戻す方法は [pi/README.md](pi/README.md)）。スマホとPCはそこに接続し、補正情報（NTRIP）は、スマホのテザリングやUSBドングルなど別の回線で取ります。基準局を自分で立てる場合は、無線機でRTCMを受け取る方法もあります |
 
-アプリでは、接続先のURL（例：`ws://192.168.50.1:8765/phone`）を「Pi連携」ボタンの長押しで変えられます。
+スマホと Pi は ROS 2（DDS）でつながるので、接続先のアドレスは設定しません（同じネットワークにいれば自動で見つかります）。アプリでは `ROS_DOMAIN_ID`（既定 0）を「Pi連携」ボタンの長押しで変えられます。
 
 ---
 

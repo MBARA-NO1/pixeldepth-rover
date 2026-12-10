@@ -6,7 +6,7 @@ package_name = 'phone_bridge'
 
 setup(
     name=package_name,
-    version='0.1.0',
+    version='0.2.0',
     packages=find_packages(exclude=['test']),
     data_files=[
         ('share/ament_index/resource_index/packages', ['resource/' + package_name]),
@@ -18,7 +18,7 @@ setup(
     zip_safe=True,
     maintainer='pixeldepth-rover',
     maintainer_email='noreply@example.com',
-    description='WebSocket server for the phone: time sync and JSON to ROS 2 messages',
+    description='Time sync and liveness for the phone (the phone publishes ROS 2 topics itself)',
     license='Proprietary',
     tests_require=['pytest'],
     entry_points={

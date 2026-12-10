@@ -1,14 +1,8 @@
-"""Phone <-> Pi protocol v1 (PHONE_PI_INTERFACE.md), without ROS: constants, frame and
-angle conversion, and the clock offset estimator. Kept free of rclpy so it is easy to test."""
+"""Phone <-> Pi conventions (PHONE_PI_INTERFACE.md), without ROS: frame and angle conversion and
+the clock offset estimator. Kept free of rclpy so it is easy to test."""
 import math
 import statistics
 from collections import deque
-
-PROTOCOL_VERSION = 1
-
-# Fields every phone -> Pi message carries (3.2). time_sync_resp is the exception (4.6).
-COMMON_FIELDS = ('v', 'type', 'seq', 't_unix_ms', 't_mono_ns', 'map_epoch')
-OBSERVATION_TYPES = ('hello', 'pose', 'obstacles', 'markers', 'map_reset')
 
 RTK_VALUES = ('none', 'single', 'float', 'fixed')
 
@@ -45,10 +39,6 @@ def json_num(value):
         return None
     value = float(value)
     return value if math.isfinite(value) else None
-
-
-def missing_common_fields(msg):
-    return [k for k in COMMON_FIELDS if k not in msg]
 
 
 class TimeSyncEstimator:

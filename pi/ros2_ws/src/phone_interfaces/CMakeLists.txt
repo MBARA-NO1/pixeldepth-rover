@@ -18,6 +18,8 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/MarkerArray.msg"
   "msg/TimeOffset.msg"
   "msg/PiStatus.msg"
+  "msg/TimeSyncRequest.msg"
+  "msg/TimeSyncResponse.msg"
   DEPENDENCIES std_msgs geometry_msgs
 )
 

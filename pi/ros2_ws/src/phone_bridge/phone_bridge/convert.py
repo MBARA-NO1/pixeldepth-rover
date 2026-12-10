@@ -1,7 +1,8 @@
-"""Phone JSON (PHONE_PI_INTERFACE.md section 4) -> ROS 2 messages.
+"""Phone observations in the shape of the spec's examples (PHONE_PI_INTERFACE.md section 4) ->
+the ROS 2 messages the phone publishes.
 
-The functions raise KeyError / TypeError / ValueError on malformed input; the caller logs and
-drops such messages. Unknown fields are ignored (section 2, forward compatibility).
+Since v0.8 the phone builds these messages itself (PiLink.kt); this is the same conversion in
+Python, used by dummy_phone. Keep the two in step.
 """
 import json
 
