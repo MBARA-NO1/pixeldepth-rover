@@ -41,14 +41,20 @@ ros2 topic pub -r 1 /probe/echo std_msgs/msg/String "{data: hello from pi}"   # 
 
 ## 確かめること（結果をここに追記）
 
-- [ ] 研究室の Wi-Fi（`icee-ds-student`）で `/probe/*` が見えるか（大学の Wi-Fi はマルチキャストを止めていることがある）
+- [x] 研究室の Wi-Fi（`icee-ds-student`）で `/probe/*` が見えるか → 見えた（2026-12-10、スマホ 192.168.4.223 ⇔ rover-d 192.168.4.110、ROS_DOMAIN_ID 0、Jazzy 既定の RMW）
 - [ ] Pi の AP（`rover-d-link`、192.168.50.1）で見えるか
-- [ ] `phone_interfaces` の型が Pi 側でそのまま読めるか（型の一致）
-- [ ] Pi → スマホ（`/probe/echo`）が届くか
+- [x] `phone_interfaces` の型が Pi 側でそのまま読めるか → `ros2 topic echo` で ObstacleArray（障害物 2 個）と PhoneHello の中身が正しく読めた
+- [x] Pi → スマホ（`/probe/echo`）が届くか → 届いた
+- [x] 頻度: `/probe/counter` 平均 1.97 Hz（周期 0.50〜0.52 s）。QoS は RELIABLE / VOLATILE
 - [ ] Wi-Fi を切って戻したとき、ノードを作り直さずに復帰するか
 - [ ] 本体アプリに入れるときの `libc++_shared.so` の重複（下記）
 
 ## 分かっていること
+
+- `ros2 topic info -v` のノード名は `_CREATED_BY_BARE_DDS_APP_` になる（jros2 は ROS のノード情報を出さないため、`ros2 node list` に `pixel_probe` は出ない）。トピックの送受信には影響しない
+- 起動時に Android 17 が「16 KB アライメントではありません」と警告する（jros2 のネイティブライブラリ）。Pixel 6a は 4 KB ページなので動く
+- Fast-DDS が MAC アドレスを読もうとして SELinux に拒否される（ioctl 0x8927）。動作には影響なし
+- 画面が消えるとアプリが止まり、点くと送信を再開する（試作なので対策していない）
 
 - APK は約 14 MB。arm64 のネイティブライブラリ `libfastdds.so`（11 MB）、`libfastcdr.so`、`libjnifastddsjava.so`、`libc++_shared.so` が入る
 - 本体アプリは `jniLibs/arm64-v8a/libc++_shared.so` を自前で持っているため、組み込むときは `packaging.jniLibs.pickFirsts` でどちらかに決める必要がある（NDK のバージョン差に注意）
