@@ -1,17 +1,15 @@
-"""phone_bridge + dummy_phone end to end, in one process over localhost (9, item 2)."""
-import asyncio
+"""phone_bridge + dummy_phone end to end, in one process (9, item 2; spec v0.8: ROS 2 only)."""
 import math
 import threading
 import time
 
 import pytest
 import rclpy
-from rclpy.executors import SingleThreadedExecutor
+from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Bool
-import websockets
 
 from geometry_msgs.msg import PoseStamped
 from phone_interfaces.msg import (CompassHeading, GroundEstimate, MapEpoch, MarkerArray,
@@ -33,7 +31,7 @@ class Recorder(Node):
     def __init__(self):
         super().__init__('phone_bridge_test_recorder')
         self.msgs = {t: [] for t in TOPICS}
-        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        latched = QoSProfile(depth=10, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                              reliability=ReliabilityPolicy.RELIABLE)
         for topic, typ in TOPICS.items():
             self.create_subscription(
@@ -54,81 +52,80 @@ def wait_for(cond, timeout=5.0):
 @pytest.fixture
 def system():
     rclpy.init()
-    bridge = PhoneBridge(parameter_overrides=[
-        Parameter('port', value=0), Parameter('host', value='127.0.0.1'),
-        Parameter('stats_period_s', value=0.0)])
-    bridge.start()
+    bridge = PhoneBridge(parameter_overrides=[Parameter('stats_period_s', value=0.0)])
     rec = Recorder()
-    ex = SingleThreadedExecutor()
+    ex = MultiThreadedExecutor()
     ex.add_node(bridge)
     ex.add_node(rec)
     spin = threading.Thread(target=ex.spin, daemon=True)
     spin.start()
-    # discovery: the latched startup "disconnected" arrives once the recorder is matched
-    wait_for(lambda: rec.msgs['phone/connected'])
-    wait_for(lambda: bridge.count_subscribers('phone/pose') >= 1
-             and bridge.count_publishers('pi/status') >= 1)
-    yield bridge, rec, f'ws://127.0.0.1:{bridge.bound_port}/phone'
-    bridge.stop()
+    wait_for(lambda: rec.msgs['phone/connected'])   # latched startup "disconnected"
+
+    phones = []
+
+    def run_phone(**kwargs):
+        phone = DummyPhone(verbose=False, **kwargs)
+        phones.append(phone)
+        ex.add_node(phone)
+        wait_for(lambda: phone.done, timeout=kwargs.get('duration', 5.0) + 5.0)
+        time.sleep(0.5)
+        return phone
+
+    yield bridge, rec, run_phone
     ex.shutdown()
     spin.join(timeout=5)
-    # destroy explicitly: a leftover latched publisher would leak into the next test
-    bridge.destroy_node()
-    rec.destroy_node()
+    for n in (bridge, rec, *phones):
+        n.destroy_node()
     rclpy.shutdown()
 
 
-def test_stream_conversion_epoch_and_time_sync(system):
-    bridge, rec, url = system
-    rec.pi_status = (PiStatus(rtk='fixed', h_acc_m=0.014, sats=24,
-                                       heading_source='phone_compass', mapped_obstacles=-1,
-                                       mapped_markers=3))
-    time.sleep(0.6)
+def test_stream_epoch_and_time_sync(system):
+    bridge, rec, run_phone = system
+    rec.pi_status = PiStatus(rtk='fixed', h_acc_m=0.014, sats=24, heading_source='phone_compass',
+                             mapped_obstacles=-1, mapped_markers=3)
     # 6 s: time sync is valid after 3 samples; map reset at 4.5 s; tracking lost 2.0-2.6 s
-    phone = DummyPhone(url, duration=6.0, map_reset_at=4.5, tracking_loss=(2.0, 0.6),
-                       verbose=False)
-    stats = asyncio.run(phone.run())
-    time.sleep(0.5)
+    phone = run_phone(duration=6.0, map_reset_at=4.5, tracking_loss=(2.0, 0.6))
+    stats = phone.stats()
     m = rec.msgs
 
-    assert stats['connections'] == 1
     assert stats['received']['time_sync_req'] >= 5
-    # pi_status forwards /pi/status; -1 means null
-    st = stats['last_pi_status']
-    assert st['rtk'] == 'fixed' and st['sats'] == 24 and st['mapped_obstacles'] is None
-    assert st['mapped_markers'] == 3 and math.isclose(st['h_acc_m'], 0.014)
+    assert stats['sent']['time_sync_resp'] >= 5
+    # the phone reads /pi/status directly
+    assert stats['last_pi_status'] == {'rtk': 'fixed', 'sats': 24}
 
-    # hello (latched), connected true then false after the phone closed
+    # hello (latched), connected true while the phone answers
     assert m['phone/hello'][-1][1].device == 'dummy_phone'
     assert math.isclose(m['phone/hello'][-1][1].mount_height_m, 0.40)
-    assert [b.data for _, b in m['phone/connected']][-2:] == [True, False]
+    assert [b.data for _, b in m['phone/connected']][:2] == [False, True]
 
     # pose: only while tracking (about 10 Hz * 6 s minus 0.6 s)
     n_pose, n_compass = len(m['phone/pose']), len(m['phone/compass_heading'])
-    assert stats['sent']['pose'] == n_compass
+    assert stats['sent']['pose'] == n_pose and stats['sent']['compass_heading'] == n_compass
     assert 40 <= n_pose < n_compass
     assert any(not c.tracking and math.isnan(c.vio_yaw_deg) for _, c in m['phone/compass_heading'])
     assert len(m['phone/ground']) == n_pose
     p = m['phone/pose'][5][1]
     assert p.header.frame_id == 'phone_map' and math.isclose(p.pose.position.z, 0.40)
     # the dummy turns right (clockwise) -> ROS yaw negative, y (left) negative
-    _, last_pose = m['phone/pose'][len(m['phone/pose']) // 2]
-    yaw_ros = 2 * math.atan2(last_pose.pose.orientation.z, last_pose.pose.orientation.w)
-    assert yaw_ros < 0 and last_pose.pose.position.y < 0 and last_pose.pose.position.x > 0
+    _, mid_pose = m['phone/pose'][len(m['phone/pose']) // 2]
+    yaw_ros = 2 * math.atan2(mid_pose.pose.orientation.z, mid_pose.pose.orientation.w)
+    assert yaw_ros < 0 and mid_pose.pose.position.y < 0 and mid_pose.pose.position.x > 0
 
     # compass of the same frame: true heading - vio yaw = heading offset (90 deg)
     c = next(c for _, c in m['phone/compass_heading'] if c.tracking and c.phone.time_synced)
     assert math.isclose((c.true_heading_deg - c.vio_yaw_deg) % 360, 90.0, abs_tol=0.01)
     assert c.status == 3
 
-    # time sync: offset close to the truth on localhost, stamps = observation time on the Pi clock
+    # time sync: offset close to the truth on localhost; once the phone has it, its stamps are
+    # the observation time on the Pi clock (about LAG_NS before the message arrives)
     offs = [o for _, o in m['phone/time_offset'] if o.valid]
     assert offs, 'time offset never became valid'
     assert abs(offs[-1].offset_ns - stats['expected_offset_ns']) < 5_000_000
     assert offs[-1].spread_ns < 10_000_000
-    rx_ns, synced = next((t, p) for t, p in m['phone/pose']
-                         if p.header.stamp.sec and _stamp_synced(m, p))
-    stamp_ns = synced.header.stamp.sec * 1_000_000_000 + synced.header.stamp.nanosec
+    synced = [(t, c) for t, c in m['phone/compass_heading'] if c.phone.time_synced]
+    assert synced and not m['phone/compass_heading'][0][1].phone.time_synced
+    rx_ns, cs = synced[-1]
+    stamp_ns = cs.header.stamp.sec * 1_000_000_000 + cs.header.stamp.nanosec
     assert abs((rx_ns - stamp_ns) - LAG_NS) < 50_000_000
 
     # obstacles: REP-103 conversion of the scene obstacle at x -1.00, forward 2.50 (in view at start)
@@ -148,54 +145,17 @@ def test_stream_conversion_epoch_and_time_sync(system):
 
     # map_epoch: 0 from hello, then 1 from map_reset; observations after that carry epoch 1
     epochs = [(e.map_epoch, e.reason) for _, e in m['phone/map_epoch']]
-    assert epochs[-1] == (1, 'map_reset_by_user')
+    assert epochs[0] == (0, 'hello') and epochs[-1] == (1, 'map_reset_by_user')
     assert m['phone/obstacles'][-1][1].phone.map_epoch == 1
 
 
-def _stamp_synced(m, pose):
-    """The CompassHeading sent with this pose says whether its stamp is synced."""
-    for _, c in m['phone/compass_heading']:
-        if c.header.stamp == pose.header.stamp:
-            return c.phone.time_synced
-    return False
-
-
-def test_silent_phone_times_out_and_reconnects(system):
-    bridge, rec, url = system
-    # silent 1.0-5.0 s: the bridge closes after 3 s, the phone reconnects (1 s backoff)
-    phone = DummyPhone(url, duration=8.0, silence=(1.0, 4.0), verbose=False)
-    stats = asyncio.run(phone.run())
-    time.sleep(0.5)
+def test_silent_phone_times_out_and_comes_back(system):
+    bridge, rec, run_phone = system
+    # silent 4.5-8.5 s: phone_bridge reports disconnected after 3 s, connected again afterwards
+    run_phone(duration=11.0, silence=(4.5, 4.0))
     states = [b.data for _, b in rec.msgs['phone/connected']]
-    assert stats['connections'] == 2
-    assert states == [False, True, False, True, False]   # startup, 1st, timeout, 2nd, end
-    assert len(rec.msgs['phone/hello']) >= 1
-
-
-def test_wrong_path_rejected_and_bad_messages_ignored(system):
-    bridge, rec, url = system
-
-    async def scenario():
-        async with websockets.connect(url.replace('/phone', '/other')) as ws:
-            with pytest.raises(websockets.ConnectionClosed) as e:
-                await ws.recv()
-            assert e.value.code == 1008
-        async with websockets.connect(url) as ws:
-            await ws.send('not json')
-            await ws.send('[1, 2]')
-            await ws.send('{"v": 1, "type": "pose"}')   # common fields missing
-            await ws.send('{"v": 1, "type": "obstacles", "seq": 1, "t_unix_ms": 0, '
-                          '"t_mono_ns": 0, "map_epoch": 0, "camera": null, "items": []}')
-            await ws.send(b'\x00\x01')
-            await ws.send('{"v": 1, "type": "pose", "seq": 2, "t_unix_ms": 0, "t_mono_ns": 0, '
-                          '"map_epoch": 0, "tracking": true, '
-                          '"local": {"x_m": 1.0, "forward_m": 2.0, "height_m": 0.4, '
-                          '"yaw_deg": 0.0}, "compass": null, "ground": null}')
-            await asyncio.sleep(0.5)
-
-    asyncio.run(scenario())
-    time.sleep(0.3)
-    poses = rec.msgs['phone/pose']
-    assert len(poses) == 1   # the server survived the bad ones and handled the good one
-    assert poses[0][1].pose.position.x == 2.0 and poses[0][1].pose.position.y == -1.0
-    assert rec.msgs['phone/obstacles'] == []
+    assert states == [False, True, False, True]   # startup, answering, timeout, answering again
+    # the offset was valid before the silence and is estimated from scratch after it
+    valid = [o.valid for _, o in rec.msgs['phone/time_offset']]
+    first_valid = valid.index(True)
+    assert False in valid[first_valid:]
