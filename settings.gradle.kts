@@ -3,6 +3,8 @@ pluginManagement {
         google()
         mavenCentral()
         gradlePluginPortal()
+        // jros2 (ROS 2 for Java/Android) and its message generator
+        maven { url = uri("https://robotlabfiles.ihmc.us/repository/") }
     }
 }
 dependencyResolutionManagement {
@@ -10,7 +12,8 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        maven { url = uri("https://robotlabfiles.ihmc.us/repository/") }
     }
 }
 rootProject.name = "PixelDepthEstimator"
-include(":app")
+include(":app", ":rosmsgs")

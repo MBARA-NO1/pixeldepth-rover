@@ -1,9 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  The Pi link uses plain ws:// on the rover's local network, and the Pi's address is set in the app
-  (it is not fixed yet), so cleartext cannot be limited to one host here. The app talks to no other
-  server. Narrow this to a <domain-config> once the Pi's address is settled.
+  The Pi link is ROS 2 (Fast-DDS over UDP), which this setting does not cover; the app makes no
+  HTTP or WebSocket connections any more, so cleartext is off.
 -->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="true" />
+    <base-config cleartextTrafficPermitted="false" />
 </network-security-config>

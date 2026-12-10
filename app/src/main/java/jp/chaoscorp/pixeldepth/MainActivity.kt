@@ -249,7 +249,7 @@ class MainActivity : Activity() {
             setTextColor(Color.WHITE)
             textSize = 13f
             setOnClickListener { togglePiLink() }
-            setOnLongClickListener { showPiUrlDialog(); true }
+            setOnLongClickListener { showPiDomainDialog(); true }
         }
         updatePiButton()
         // GPS log and Pi link share one row so the footer height (and the mini-map margin) is unchanged.
@@ -533,11 +533,11 @@ class MainActivity : Activity() {
         geoButton.background = roundedPanel(if (active) 0xFF2F7A4E.toInt() else 0xFF34434B.toInt(), dp(12).toFloat())
     }
 
-    private fun piUrl(): String = getSharedPreferences(PREFS, MODE_PRIVATE).getString(PREF_PI_URL, null) ?: PiLink.DEFAULT_URL
+    private fun piDomainId(): Int = getSharedPreferences(PREFS, MODE_PRIVATE).getInt(PREF_PI_DOMAIN, PiLink.DEFAULT_DOMAIN_ID)
 
     private fun startPiLink() {
         compassTracker.start(hasLocationPermission())
-        piLink.start(piUrl())
+        piLink.start(piDomainId())
         updatePiButton()
     }
 
@@ -552,7 +552,7 @@ class MainActivity : Activity() {
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(PREF_PI_ENABLED, piWanted).apply()
         if (piWanted) {
             startPiLink()
-            statusText.text = "Pi連携を開始: ${piUrl()} · 長押しで接続先を変更"
+            statusText.text = "Pi連携を開始: ROS 2 ドメイン${piDomainId()} · 長押しでドメインを変更"
         } else {
             stopPiLink()
             statusText.text = "Pi連携を停止しました"
@@ -560,30 +560,30 @@ class MainActivity : Activity() {
         piText.text = piLink.statusLine()
     }
 
-    private fun showPiUrlDialog() {
+    private fun showPiDomainDialog() {
         val input = EditText(this).apply {
-            setText(piUrl())
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setText(piDomainId().toString())
+            inputType = InputType.TYPE_CLASS_NUMBER
             setSelectAllOnFocus(true)
         }
         AlertDialog.Builder(this)
-            .setTitle("Piの接続先 (WebSocket URL)")
-            .setMessage("例: ${PiLink.DEFAULT_URL}")
+            .setTitle("Pi連携の ROS_DOMAIN_ID")
+            .setMessage("Pi 側の ROS_DOMAIN_ID と同じ値 (0〜101)。既定値: ${PiLink.DEFAULT_DOMAIN_ID}")
             .setView(input)
             .setPositiveButton("保存") { _, _ ->
-                val url = input.text.toString().trim()
-                if (!url.startsWith("ws://") && !url.startsWith("wss://")) {
-                    statusText.text = "URLは ws:// で始めてください"
+                val id = input.text.toString().trim().toIntOrNull()
+                if (id == null || id !in 0..101) {
+                    statusText.text = "ROS_DOMAIN_ID は 0〜101 の整数で入力してください"
                     return@setPositiveButton
                 }
-                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(PREF_PI_URL, url).apply()
-                if (piLink.enabled) piLink.start(url)
-                statusText.text = "Piの接続先を $url に設定しました"
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt(PREF_PI_DOMAIN, id).apply()
+                if (piLink.enabled) piLink.start(id)
+                statusText.text = "Pi連携の ROS 2 ドメインを $id に設定しました"
             }
             .setNeutralButton("既定値に戻す") { _, _ ->
-                getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove(PREF_PI_URL).apply()
-                if (piLink.enabled) piLink.start(PiLink.DEFAULT_URL)
-                statusText.text = "Piの接続先を既定値 ${PiLink.DEFAULT_URL} に戻しました"
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove(PREF_PI_DOMAIN).apply()
+                if (piLink.enabled) piLink.start(PiLink.DEFAULT_DOMAIN_ID)
+                statusText.text = "Pi連携の ROS 2 ドメインを既定値 ${PiLink.DEFAULT_DOMAIN_ID} に戻しました"
             }
             .setNegativeButton("キャンセル", null)
             .show()
@@ -758,6 +758,6 @@ class MainActivity : Activity() {
         private const val LOCATION_PERMISSION_REQUEST = 4103
         private const val PREFS = "pixeldepth"
         private const val PREF_PI_ENABLED = "pi_link_enabled"
-        private const val PREF_PI_URL = "pi_link_url"
+        private const val PREF_PI_DOMAIN = "pi_link_ros_domain_id"
     }
 }
