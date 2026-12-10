@@ -1,4 +1,4 @@
-# スマホ ⇔ Raspberry Pi インターフェース仕様（v0.7）
+# スマホ ⇔ Raspberry Pi インターフェース仕様（v0.9）
 
 Pixel 6a アプリ（Android 側セッション）と Raspberry Pi 5（ROS 2 Jazzy 側セッション）の取り決めです。
 **両セッションはこのファイルだけを共通の前提とします。** 変更したらバージョンを上げ、末尾の変更履歴に書いてください。
@@ -199,7 +199,7 @@ ARCore の仕様ではフレームのタイムスタンプの時計の基準は�
 - ROS 上では REP-103 に合わせて `x_ros = forward`、`y_ros = −x`、`z_ros = 上` に変換して `phone_map` フレームとして出す
 
 ### 6.2 世界座標
-- ENU（東・北・上）のローカル直交座標。原点は Pi 起動後、最初に RTK FIX が得られた位置（`datum`）
+- ENU（東・北・上）のローカル直交座標。原点（`datum`）は `localizer` のパラメータ `datum`（緯度・経度・楕円体高）で与える。与えなければ、Pi 起動後に最初に得られた GNSS の位置（v0.8 までは「最初の RTK FIX」。屋内や FIX 前でも動かせるように変更。原点は `/localization/datum` に出すので、緯度経度の出力には影響しない）
 - 出力は緯度経度（WGS84）と ENU の両方
 
 ### 6.3 `phone_map` → ENU の変換（`map_epoch` ごとに推定）
@@ -221,7 +221,8 @@ ARCore の仕様ではフレームのタイムスタンプの時計の基準は�
 | `ublox_dgnss`（既存パッケージ） | ZED-F9P から `/fix` などを出す |
 | `ntrip_client`（既存パッケージ） | RTCM 補正データを F9P に送る |
 | `phone_bridge`（自作、Python） | WebSocket サーバ、時刻同期、JSON → ROS メッセージ変換 |
-| `geo_mapper`（自作、Python） | 6章の変換、障害物のクラスタリング、地図の保存（GeoJSON / CSV） |
+| `rover_localization`（自作、Python） | 6.3 の変換の推定（自己位置推定）。`f9p_gnss`（ZED-F9P のシリアル読み取りと NTRIP。`ublox_dgnss` の代わりにも使える）、`witmotion_compass`（6軸ではなく WitMotion の地磁気で方位）、`localizer`。詳細は `pi/README.md` |
+| `geo_mapper`（自作、Python） | `localizer` の変換（tf `enu` → `phone_map`）を使った障害物・マーカーの変換、クラスタリング、地図の保存（GeoJSON / CSV） |
 
 主なトピック:
 - `/phone/pose`（`geometry_msgs/PoseStamped`、`phone_map`）
@@ -259,11 +260,14 @@ ARCore の仕様ではフレームのタイムスタンプの時計の基準は�
 
 1. `phone_interfaces`（メッセージ定義）、`phone_bridge`、`geo_mapper` のパッケージを作る
    - [x] `phone_interfaces`、`phone_bridge`（2026-12-05。`pi/ros2_ws/src/`）
+   - [x] `rover_localization`（自己位置推定。6.3 の変換）（2026-12-10）。単体テスト 20 件、実機の GNSS とコンパス＋ダミーのスマホで動作確認。**屋外での RTK と実機のスマホでの確認はまだ**
    - [ ] `geo_mapper`
 2. ダミーのスマホクライアント（このファイルの JSON 例を送る Python スクリプト）でテストする。スマホなしで開発を進めるため
    - [x] `ros2 run phone_bridge dummy_phone`（2026-12-05）。pose 10 Hz、obstacles 2 Hz、時刻同期（localhost で往復 1 ms 以下）、`map_reset`、トラッキング喪失、3 秒のタイムアウトと再接続を確認。自動テストは `colcon test --packages-select phone_bridge`
    - [x] 実機のスマホと `phone_bridge` の接続（2026-12-05、研究室の Wi-Fi 経由。Pi のログで確認）: pose 10.0 Hz、obstacles・markers 約 1.7 Hz、時刻同期の往復 約 5 ms、オフセットのばらつき 1〜2 ms、`map_reset` も反映
 3. [ ] `ublox_dgnss` と `ntrip_client` の起動用 launch ファイルを作る
+   - [x] `ros2 launch rover_gnss gnss.launch.py [ntrip:=true]`（2026-12-10。`pi/ros2_ws/src/rover_gnss/`）。NTRIP クライアントは `ublox_dgnss` 一式の `ntrip_client_node` を使う。接続先は Pi の `~/.config/pixeldepth-rover/ntrip.yaml`（リポジトリに入れない）
+   - [ ] 受信機での動作確認（`ros-jazzy-ublox-dgnss` のインストールと udev ルールが先。`pi/README.md`）
 4. [ ] chrony と GNSS による時刻同期を設定する
 5. [ ] Pi を Wi-Fi アクセスポイントにする（192.168.50.1、v0.6 で変更）
    - [x] NetworkManager で切り替えるスクリプト `pi/network/wifi_ap.sh` と、元に戻す手順（`pi/README.md`）を用意（2026-12-05）
@@ -296,6 +300,8 @@ mkdir -p ~/ros2_ws/src && ln -s ~/pixeldepth-rover/pi/ros2_ws/src/* ~/ros2_ws/sr
 ---
 
 ## 変更履歴
+- v0.9（2026-12-10）: Pi 側に自己位置推定 `rover_localization` を追加（7章、9章）。ENU の原点の決め方を変更（6.2）。JSON の形式は変更なし
+- v0.8（2026-12-10）: Pi 側の進捗（GNSS と NTRIP の launch ファイル `rover_gnss`）。JSON の形式は変更なし
 - v0.7（2026-12-05）: Android 側の進捗（既定の接続先を `192.168.50.1` に変更、Pi 連携の通信を Wi-Fi に固定）。JSON の形式は変更なし
 - v0.6（2026-12-05）: Pi の AP のアドレスを `192.168.4.1` から `192.168.50.1` に変更（研究室の Wi-Fi と重なるため）。SSID。実機のスマホと `phone_bridge` の接続確認の結果。JSON の形式は変更なし
 - v0.5（2026-12-05）: `ground.source` を英字の固定値（`RANSAC` / `MOUNT_PRIOR`）に変更。`pose` の観測時刻が増え続けることを保証。`markers` の実機確認の結果

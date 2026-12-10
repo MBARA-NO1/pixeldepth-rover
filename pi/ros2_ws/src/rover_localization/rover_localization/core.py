@@ -1,0 +1,364 @@
+"""phone_map -> ENU estimation (PHONE_PI_INTERFACE.md 6.3) from VIO, GNSS and compasses. No ROS.
+
+Conventions
+- phone_map points are (r, f, z) = (right, forward, up) in metres, as the phone sends them.
+- Angles are degrees, clockwise seen from above (compass convention).
+- theta = true heading of the phone_map forward axis. Then
+    camera true heading = theta + vio_yaw
+    e = r cos(theta) + f sin(theta) + t_e
+    n = -r sin(theta) + f cos(theta) + t_n
+    u = z + t_u
+
+One Aligner holds one map_epoch: make a new one when the epoch changes.
+
+Heading (theta) sources, combined by inverse variance:
+- "trajectory": the RTK track of the camera (antenna + lever arm) fitted to the VIO track
+  (2D rotation + translation). Needs good GNSS (traj_max_hacc_m) and some travel (traj_min_span_m).
+  Once found it is kept, with a slowly growing uncertainty, when the rover stops.
+- compasses ("witmotion", "phone_compass"): each observation gives theta = heading - vio_yaw;
+  each source is a circular exponential average. When the trajectory is available, a compass
+  that disagrees by more than gate_sigma is left out.
+Translation: weighted mean of (camera ENU - R(theta) p_vio) over recent GNSS samples, weights
+exp(-age / pos_tau_s) / h_acc^2. Without new GNSS the last translation is kept (VIO dead reckoning).
+"""
+import math
+from bisect import bisect_left
+from collections import deque
+from dataclasses import dataclass, field
+
+import numpy as np
+
+
+def wrap180(a):
+    return (a + 180.0) % 360.0 - 180.0
+
+
+def rotate(theta_deg, r, f):
+    """phone_map (right, forward) -> (east, north) offsets. Works on floats and numpy arrays."""
+    t = math.radians(theta_deg)
+    c, s = math.cos(t), math.sin(t)
+    return r * c + f * s, -r * s + f * c
+
+
+def circular_mean(angles_deg, weights):
+    a = np.radians(np.asarray(angles_deg, dtype=float))
+    w = np.asarray(weights, dtype=float)
+    return math.degrees(math.atan2(float(np.sum(w * np.sin(a))), float(np.sum(w * np.cos(a)))))
+
+
+@dataclass
+class Params:
+    antenna_to_camera: tuple = (0.0, 0.0, 0.0)   # 6.4: forward, right, up (m) on the rover body
+    camera_yaw_on_body_deg: float = 0.0           # camera viewing direction relative to rover forward
+    vio_keep_s: float = 300.0
+    vio_max_gap_s: float = 0.5        # do not interpolate the VIO track over longer gaps
+    vio_max_extrap_s: float = 0.25
+    gnss_pair_wait_s: float = 1.0     # wait this long for VIO to cover a GNSS sample's time
+    compass_tau_s: float = 10.0
+    compass_stale_s: float = 2.0
+    traj_window_s: float = 120.0
+    traj_max_hacc_m: float = 0.20
+    traj_min_span_m: float = 5.0
+    traj_min_pairs: int = 10
+    traj_hold_drift_deg_per_min: float = 1.0
+    gate_sigma: float = 3.0
+    pos_window_s: float = 30.0
+    pos_tau_s: float = 10.0
+    pos_max_hacc_m: float = 10.0
+    gnss_timeout_s: float = 3.0       # older than this: state "vio_only"
+    vio_drift_frac: float = 0.02      # position uncertainty added per metre travelled without GNSS
+    vio_timeout_s: float = 3.0        # no VIO for this long: state "waiting_phone"
+
+
+class VioTrack:
+    """Time-ordered VIO camera samples (t, r, f, z, yaw) with interpolation."""
+
+    def __init__(self, keep_s, max_gap_s):
+        self.keep_s, self.max_gap_s = keep_s, max_gap_s
+        self.t = deque()
+        self.s = deque()
+
+    def add(self, t, r, f, z, yaw):
+        if self.t and t <= self.t[-1]:
+            return False
+        self.t.append(t)
+        self.s.append((r, f, z, yaw))
+        while self.t and self.t[0] < t - self.keep_s:
+            self.t.popleft()
+            self.s.popleft()
+        return True
+
+    @property
+    def last_t(self):
+        return self.t[-1] if self.t else None
+
+    def latest(self):
+        return (self.t[-1], *self.s[-1]) if self.t else None
+
+    def at(self, t, max_extrap_s):
+        """(r, f, z, yaw) at time t, or None."""
+        if not self.t:
+            return None
+        if t >= self.t[-1]:
+            return self.s[-1] if t - self.t[-1] <= max_extrap_s else None
+        if t <= self.t[0]:
+            return self.s[0] if self.t[0] - t <= max_extrap_s else None
+        i = bisect_left(self.t, t)
+        t0, t1 = self.t[i - 1], self.t[i]
+        if t1 - t0 > self.max_gap_s:
+            near = i - 1 if t - t0 < t1 - t else i
+            return self.s[near] if abs(self.t[near] - t) <= max_extrap_s else None
+        a = (t - t0) / (t1 - t0)
+        s0, s1 = self.s[i - 1], self.s[i]
+        return (s0[0] + a * (s1[0] - s0[0]), s0[1] + a * (s1[1] - s0[1]),
+                s0[2] + a * (s1[2] - s0[2]), s0[3] + a * wrap180(s1[3] - s0[3]))
+
+
+class HeadingFilter:
+    """Circular exponential average of theta observations of one compass."""
+
+    def __init__(self, tau_s, stale_s):
+        self.tau_s, self.stale_s = tau_s, stale_s
+        self._c = self._s = self._w = self._w_var = 0.0
+        self._last_t = None
+
+    def add(self, t, theta_deg, sigma_deg):
+        if self._last_t is not None:
+            k = math.exp(-max(0.0, t - self._last_t) / self.tau_s)
+            self._c, self._s, self._w, self._w_var = (
+                self._c * k, self._s * k, self._w * k, self._w_var * k)
+        w = 1.0 / max(sigma_deg, 0.1) ** 2
+        a = math.radians(theta_deg)
+        self._c += w * math.cos(a)
+        self._s += w * math.sin(a)
+        self._w += w
+        self._w_var += w * sigma_deg ** 2
+        self._last_t = t if self._last_t is None else max(t, self._last_t)
+
+    def value(self, now):
+        """(theta, sigma) or None when there is no recent observation."""
+        if self._last_t is None or now - self._last_t > self.stale_s or self._w <= 0:
+            return None
+        resultant = min(1.0, math.hypot(self._c, self._s) / self._w)
+        spread = math.degrees(math.sqrt(max(0.0, -2.0 * math.log(max(resultant, 1e-9)))))
+        sigma = max(math.sqrt(self._w_var / self._w), spread)
+        return math.degrees(math.atan2(self._s, self._c)), sigma
+
+
+@dataclass
+class Pair:
+    """A GNSS antenna position matched with the VIO camera pose at the same time."""
+    t: float
+    r: float
+    f: float
+    z: float
+    yaw: float
+    e: float
+    n: float
+    u: float
+    hacc: float
+
+
+@dataclass
+class Solution:
+    state: str = 'waiting_phone'   # waiting_phone / waiting_gnss / waiting_heading / ok / vio_only
+    theta: float = math.nan
+    theta_sigma: float = math.nan
+    heading_source: str = ''
+    theta_trajectory: float = math.nan
+    theta_trajectory_sigma: float = math.nan
+    trajectory_span: float = math.nan
+    theta_by_source: dict = field(default_factory=dict)
+    t_e: float = math.nan
+    t_n: float = math.nan
+    t_u: float = math.nan
+    position_sigma: float = math.nan
+    gnss_age: float = math.nan
+
+    @property
+    def valid(self):
+        return self.state in ('ok', 'vio_only')
+
+
+class Aligner:
+    def __init__(self, params=None):
+        self.p = params or Params()
+        self.vio = VioTrack(self.p.vio_keep_s, self.p.vio_max_gap_s)
+        self.compasses = {}
+        self.pairs = deque()
+        self._pending = deque()
+        self._held_traj = None     # (t, theta, sigma) of the last trajectory fit
+        self._last_fix = None      # (r, f, position sigma, t) of the last GNSS sample used
+        self.solution = Solution()
+
+    # ---- inputs ------------------------------------------------------------------------------
+    def add_vio(self, t, r, f, z, yaw):
+        return self.vio.add(t, r, f, z, yaw)
+
+    def add_compass(self, source, t, camera_heading_deg, sigma_deg, vio_yaw_deg=None):
+        """A true heading of the camera viewing direction. vio_yaw_deg: the VIO yaw of the same
+        frame if known (phone compass); otherwise it is taken from the VIO track at t."""
+        if vio_yaw_deg is None or not math.isfinite(vio_yaw_deg):
+            s = self.vio.at(t, self.p.vio_max_extrap_s)
+            if s is None:
+                return False
+            vio_yaw_deg = s[3]
+        if source not in self.compasses:
+            self.compasses[source] = HeadingFilter(self.p.compass_tau_s, self.p.compass_stale_s)
+        self.compasses[source].add(t, wrap180(camera_heading_deg - vio_yaw_deg), sigma_deg)
+        return True
+
+    def add_gnss(self, t, e, n, u, hacc):
+        """Antenna ENU position. Paired with VIO once the VIO track covers t (see process)."""
+        if math.isfinite(hacc) and hacc > 0:
+            self._pending.append((t, e, n, u, hacc))
+
+    def _pair_pending(self, now):
+        last = self.vio.last_t
+        while self._pending:
+            t, e, n, u, hacc = self._pending[0]
+            if last is not None and t > last and now - t < self.p.gnss_pair_wait_s:
+                break   # VIO for this time may still come
+            self._pending.popleft()
+            s = self.vio.at(t, self.p.vio_max_extrap_s)
+            if s is not None:
+                self.pairs.append(Pair(t, s[0], s[1], s[2], s[3], e, n, u, hacc))
+        keep = max(self.p.traj_window_s, self.p.pos_window_s)
+        while self.pairs and self.pairs[0].t < now - keep:
+            self.pairs.popleft()
+
+    # ---- geometry ----------------------------------------------------------------------------
+    def body_heading(self, theta, vio_yaw):
+        return theta + vio_yaw - self.p.camera_yaw_on_body_deg
+
+    def _camera_enu(self, pairs, theta):
+        """Camera ENU positions of the pairs (antenna + lever arm), numpy arrays e, n, u."""
+        fwd, right, up = self.p.antenna_to_camera
+        e = np.array([p.e for p in pairs])
+        n = np.array([p.n for p in pairs])
+        u = np.array([p.u for p in pairs]) + up
+        if (fwd or right) and math.isfinite(theta):
+            h = np.radians(theta + np.array([p.yaw for p in pairs]) - self.p.camera_yaw_on_body_deg)
+            e = e + fwd * np.sin(h) + right * np.cos(h)
+            n = n + fwd * np.cos(h) - right * np.sin(h)
+        return e, n, u
+
+    def _trajectory(self, now, theta_guess):
+        """(theta, sigma, span) from the RTK track vs the VIO track; theta None if not enough."""
+        pts = [p for p in self.pairs
+               if now - p.t <= self.p.traj_window_s and p.hacc <= self.p.traj_max_hacc_m]
+        if len(pts) < 2:
+            return None, None, 0.0
+        r = np.array([p.r for p in pts])
+        f = np.array([p.f for p in pts])
+        sub = slice(None, None, max(1, len(pts) // 200))
+        rs, fs = r[sub], f[sub]
+        span = float(np.sqrt(((rs[:, None] - rs[None, :]) ** 2
+                              + (fs[:, None] - fs[None, :]) ** 2).max()))
+        if len(pts) < self.p.traj_min_pairs or span < self.p.traj_min_span_m:
+            return None, None, span
+        hacc = np.array([p.hacc for p in pts])
+        w = 1.0 / np.maximum(hacc, 0.01) ** 2
+        rc, fc = r - np.average(r, weights=w), f - np.average(f, weights=w)
+        theta = theta_guess if theta_guess is not None and math.isfinite(theta_guess) else math.nan
+        for _ in range(3):   # the lever arm depends on theta
+            e, n, _u = self._camera_enu(pts, theta)
+            ec, nc = e - np.average(e, weights=w), n - np.average(n, weights=w)
+            # (e, n) = Rot(phi) (r, f) with Rot the usual counter-clockwise rotation; theta = -phi
+            phi = math.atan2(float(np.sum(w * (rc * nc - fc * ec))),
+                             float(np.sum(w * (rc * ec + fc * nc))))
+            theta = -math.degrees(phi)
+        de, dn = rotate(theta, rc, fc)
+        rms = math.sqrt(float(np.average((ec - de) ** 2 + (nc - dn) ** 2, weights=w)))
+        spread = math.sqrt(float(np.average(rc ** 2 + fc ** 2, weights=w)))
+        noise = max(rms, float(np.average(hacc, weights=w)))
+        sigma = math.degrees(math.atan2(noise, spread))
+        return wrap180(theta), sigma, span
+
+    # ---- solve -------------------------------------------------------------------------------
+    def solve(self, now):
+        self._pair_pending(now)
+        sol = Solution()
+        prev = self.solution
+        if self.vio.last_t is None or now - self.vio.last_t > self.p.vio_timeout_s:
+            self.solution = sol
+            return sol
+
+        # heading
+        guess = prev.theta if math.isfinite(prev.theta) else None
+        theta_t, sigma_t, span = self._trajectory(now, guess)
+        sol.trajectory_span = span
+        if theta_t is not None:
+            self._held_traj = (now, theta_t, sigma_t)
+        elif self._held_traj is not None:
+            t0, theta_t, sigma0 = self._held_traj
+            sigma_t = sigma0 + self.p.traj_hold_drift_deg_per_min * (now - t0) / 60.0
+        cands = {}
+        if theta_t is not None:
+            sol.theta_trajectory, sol.theta_trajectory_sigma = theta_t, sigma_t
+            cands['trajectory'] = (theta_t, sigma_t)
+        for name, filt in sorted(self.compasses.items()):
+            v = filt.value(now)
+            if v is None:
+                continue
+            sol.theta_by_source[name] = v[0]
+            if theta_t is not None and abs(wrap180(v[0] - theta_t)) > \
+                    self.p.gate_sigma * math.hypot(v[1], sigma_t):
+                continue
+            cands[name] = v
+        if cands:
+            thetas = [c[0] for c in cands.values()]
+            inv = [1.0 / max(c[1], 0.1) ** 2 for c in cands.values()]
+            sol.theta = wrap180(circular_mean(thetas, inv))
+            sol.theta_sigma = 1.0 / math.sqrt(sum(inv))
+            # sources that disagree (e.g. two compasses without a trajectory to arbitrate):
+            # the combined value is no better than half their spread
+            worst = max(abs(wrap180(t - sol.theta)) for t in thetas)
+            sol.theta_sigma = max(sol.theta_sigma, worst)
+            sol.heading_source = '+'.join(cands)
+
+        # translation
+        use = [p for p in self.pairs
+               if now - p.t <= self.p.pos_window_s and p.hacc <= self.p.pos_max_hacc_m]
+        if not math.isfinite(sol.theta):
+            sol.state = 'waiting_heading' if self.pairs else 'waiting_gnss'
+        elif use:
+            e, n, u = self._camera_enu(use, sol.theta)
+            r = np.array([p.r for p in use])
+            f = np.array([p.f for p in use])
+            z = np.array([p.z for p in use])
+            hacc = np.array([p.hacc for p in use])
+            age = now - np.array([p.t for p in use])
+            w = np.exp(-np.maximum(age, 0.0) / self.p.pos_tau_s) / np.maximum(hacc, 0.01) ** 2
+            de, dn = rotate(sol.theta, r, f)
+            sol.t_e = float(np.average(e - de, weights=w))
+            sol.t_n = float(np.average(n - dn, weights=w))
+            sol.t_u = float(np.average(u - z, weights=w))
+            sol.position_sigma = math.sqrt(float(np.average(hacc ** 2, weights=w)))
+            sol.gnss_age = max(0.0, now - use[-1].t)
+            sol.state = 'ok' if sol.gnss_age <= self.p.gnss_timeout_s else 'vio_only'
+            self._last_fix = (use[-1].r, use[-1].f, sol.position_sigma, use[-1].t)
+        elif self._last_fix is not None and math.isfinite(prev.t_e):
+            # no recent GNSS: keep the translation, re-anchored for the new theta at the last fix
+            r0, f0, sigma0, t0 = self._last_fix
+            ae, an = rotate(prev.theta, r0, f0)
+            be, bn = rotate(sol.theta, r0, f0)
+            sol.t_e, sol.t_n, sol.t_u = prev.t_e + ae - be, prev.t_n + an - bn, prev.t_u
+            _t, r1, f1, _z, _y = self.vio.latest()
+            moved = math.hypot(r1 - r0, f1 - f0)
+            sol.position_sigma = sigma0 + moved * (self.p.vio_drift_frac
+                                                    + math.radians(sol.theta_sigma))
+            sol.gnss_age = now - t0
+            sol.state = 'vio_only'
+        else:
+            sol.state = 'waiting_gnss'
+        self.solution = sol
+        return sol
+
+    def to_world(self, r, f, z, yaw, sol=None):
+        """Camera pose in phone_map -> (e, n, u, true heading) with the current solution."""
+        sol = sol or self.solution
+        if not sol.valid:
+            return None
+        de, dn = rotate(sol.theta, r, f)
+        return de + sol.t_e, dn + sol.t_n, z + sol.t_u, (sol.theta + yaw) % 360.0

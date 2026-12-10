@@ -2,15 +2,16 @@
 
 スマホとの取り決めは `../PHONE_PI_INTERFACE.md` だけです。この下は、その 9 章の作業項目の実装です。
 
-## 進捗（2026-12-05 時点、仕様書 v0.6 の 9 章）
+## 進捗（2026-12-10 時点、仕様書 v0.8 の 9 章）
 
 | 項目 | 内容 | 状態 |
 |---|---|---|
 | 1. `phone_interfaces` | メッセージ定義 | 実装済み |
 | 1. `phone_bridge` | WebSocket サーバ（`ws://<Pi>:8765/phone`）、時刻同期、JSON → ROS 2 メッセージ | 実装済み。ダミーのスマホと、実機の Pixel 6a（研究室の Wi-Fi 経由）で確認済み |
-| 1. `geo_mapper` | 6 章の変換、障害物のクラスタリング、地図の保存 | 未着手 |
+| 自己位置推定 `rover_localization` | 6.3 の変換の推定（スマホの VIO＋RTK＋コンパス 2 種類）、GNSS とコンパスのシリアル読み取り（sudo 不要） | 実装済み（2026-12-10）。単体テストと、実機の GNSS・コンパス＋ダミーのスマホで確認。**屋外の RTK FIX と実機のスマホではまだ** |
+| 1. `geo_mapper` | 変換した障害物とマーカーの地図化、障害物のクラスタリング、地図の保存 | 未着手 |
 | 2. ダミーのスマホ | `ros2 run phone_bridge dummy_phone` と自動テスト（8 件） | 済 |
-| 3. `ublox_dgnss`・`ntrip_client` の launch | | 未着手 |
+| 3. `ublox_dgnss`・`ntrip_client` の launch | `rover_gnss`（下の「GNSS と NTRIP」） | launch は作成済み。**受信機での動作確認はまだ**（ドライバの apt インストールと udev ルールが必要） |
 | 4. chrony と GNSS による時刻同期 | | 未着手 |
 | 5. Pi の Wi-Fi アクセスポイント化（**192.168.50.1**） | `network/wifi_ap.sh`（下の「Wi-Fi アクセスポイント」） | 準備済み。**まだ切り替えていない**（研究室の Wi-Fi 以外の経路がないため） |
 
@@ -49,6 +50,78 @@ ros2 run phone_bridge dummy_phone --map-reset-at 10 --tracking-loss 5:2 --silenc
 colcon test --packages-select phone_bridge --event-handlers console_direct+
 colcon test-result --verbose
 ```
+
+## 自己位置推定（`rover_localization`）
+
+スマホの VIO（ARCore の自己位置）、RTK GNSS、コンパスから、カメラの位置（ENU と緯度経度）と方位を出します。仕様書 6.3 の `phone_map` → ENU の変換を、`map_epoch` ごとに推定します。
+
+```bash
+ros2 launch phone_bridge phone_bridge.launch.py                 # スマホ側（別の端末）
+ros2 launch rover_localization localization.launch.py           # GNSS＋NTRIP、WitMotion、localizer
+ros2 launch rover_localization localization.launch.py ntrip:=false
+ros2 launch rover_localization localization.launch.py gnss:=false   # GNSS は rover_gnss（ublox_dgnss）で出す場合
+```
+設定は `rover_localization/config/localization.yaml`。NTRIP の接続先は `~/.config/pixeldepth-rover/ntrip.yaml`（`rover_gnss` と共用。鳥取大学の TTRU-RTCM3、認証なし）。
+
+| ノード | 内容 |
+|---|---|
+| `f9p_gnss` | `/dev/ttyACM0` の UBX NAV-PVT（今の受信機設定では 1 Hz）→ `/fix`、`/gnss/status`。NTRIP の RTCM を受信機に書き込む。**apt や udev の設定は不要**（受信機の設定も変えない） |
+| `witmotion_compass` | `/dev/ttyUSB0` の WitMotion。校正（`~/compass_calib/mag_calib_20261210.json`）、傾き補正、偏角（-8.4°）→ `/compass/reading`。磁場の大きさや伏角が校正時とずれたら `disturbed` |
+| `localizer` | 下の方法で変換を推定し、スマホの pose ごとに出力 |
+
+**方位（θ = `phone_map` の前方向の真北からの方位）の決め方**
+1. コンパス: WitMotion（車体の方位）とスマホのコンパス（カメラの視線方位）。それぞれ「方位 − VIO の yaw」を 10 秒の時定数で平均
+2. 軌跡合わせ: RTK の精度が良い（`h_acc` ≤ 0.20 m）位置が、VIO 上で 5 m 以上の広がりになったら、RTK の軌跡と VIO の軌跡を 2 次元で重ね合わせて θ を求める。いちばん正確なので、これが使えるときは、大きく食い違うコンパスは使わない。止まっても直前の値を保つ（不確かさは 1°/分ずつ増やす）
+3. 使える値を不確かさの逆数の 2 乗で重み付けして合成
+
+**位置:** θ が決まったら、直近 30 秒の GNSS（アンテナ位置＋レバーアーム = カメラ位置）と VIO の位置のずれを、新しいものと精度の良いものを重くして平均します。GNSS が途切れたら、その値を保って VIO だけで進みます（`state: vio_only`）。
+
+| 出力 | 型 | 内容 |
+|---|---|---|
+| `/localization/pose` | `geometry_msgs/PoseStamped` | カメラの位置と向き（`enu`: x 東、y 北、z 上） |
+| `/localization/fix` | `sensor_msgs/NavSatFix` | カメラの緯度経度 |
+| `/localization/status` | `rover_interfaces/LocalizationStatus` | 状態、方位の出どころ（`heading_source`）、各方位の値、不確かさ |
+| `/localization/datum` | `sensor_msgs/NavSatFix` | ENU の原点（latched） |
+| `/pi/status` | `phone_interfaces/PiStatus` | スマホの画面に出す RTK の状態など |
+| tf `enu` → `phone_map` | | `geo_mapper` で障害物やマーカーを変換するときに使う |
+
+`state`: `waiting_phone`（スマホの pose が来ない）→ `waiting_gnss` → `waiting_heading` → `ok`（GNSS が 3 秒以内）/ `vio_only`
+
+**現地で決めるパラメータ（今は 0 のまま）**
+- `localizer.antenna_to_camera`: アンテナからカメラまで（前・右・上、m）。巻尺で測る
+- `witmotion_compass.mount_yaw_deg`: 車体の前方向と WitMotion の X 軸のずれ。RTK FIX で 5 m 以上走ると、`localizer` のログに `witmotion-trajectory=+x.x` が出るので、その符号を反対にした値を入れる（スマホのコンパスも `phone_compass-trajectory` で同じように確かめられる）
+
+テスト: `cd src/rover_localization && python3 -m pytest test`（ROS なしで動く 20 件）
+
+## GNSS と NTRIP（仕様書 9 章 項目 3）
+
+受信機は USB の ZED-F9P（`1546:01a9`）。ドライバは apt の `ublox_dgnss` 0.7.4（NTRIP クライアント `ntrip_client_node` も同じ一式に入っている）。
+
+### 初回の準備
+```bash
+sudo apt install ros-jazzy-ublox-dgnss    # ublox_dgnss_node、ublox_nav_sat_fix_hp_node、ntrip_client_node など
+# ublox_dgnss は libusb で受信機を直接開くので、一般ユーザーに書き込み権限を与える（plugdev グループ）
+sudo cp ~/pixeldepth-rover/pi/ros2_ws/src/rover_gnss/config/99-ublox-gnss.rules /etc/udev/rules.d/
+sudo udevadm control --reload && sudo udevadm trigger
+```
+
+### 起動
+```bash
+ros2 launch rover_gnss gnss.launch.py                # GNSS だけ（RTK 補正なし）
+ros2 launch rover_gnss gnss.launch.py ntrip:=true    # NTRIP の補正も受ける
+```
+- 受信機の設定は `rover_gnss/config/ublox_f9p.yaml`（航法解 5 Hz。HPPOSLLH・PVT・COV は毎回、STATUS は 1 Hz）
+- NTRIP の接続先は `~/.config/pixeldepth-rover/ntrip.yaml`（パーミッション 600。**リポジトリに入れない**）。書式は `rover_gnss/config/ntrip.example.yaml`。ファイルがないのに `ntrip:=true` にすると、起動時にエラーで止まる
+- 補正データの入手元は未決（仕様書 10 章）。`ntrip_client_node` は GGA を送らないので、VRS 方式（受信機の位置を要求する配信）には使えない。単独の基地局のマウントポイントを使う
+- 3 つのノードを 1 つのコンテナ（`gnss_container`）で動かす。`/ntrip_client/rtcm` を `ublox_dgnss` が購読して F9P に送る
+
+| トピック | 型 | 内容 |
+|---|---|---|
+| `/fix` | `sensor_msgs/NavSatFix` | 高精度の緯度経度と共分散。`frame_id` は `gnss_antenna` |
+| `/ubx_nav_hp_pos_llh` | `ublox_ubx_msgs/UBXNavHPPosLLH` | 水平・垂直の精度（`h_acc`、`v_acc`） |
+| `/ubx_nav_pvt` | `ublox_ubx_msgs/UBXNavPVT` | fix の種類、RTK の状態（`carr_soln`: float / fixed）、衛星数、時刻 |
+| `/ubx_nav_status` | `ublox_ubx_msgs/UBXNavStatus` | 1 Hz |
+| `/ntrip_client/rtcm` | `rtcm_msgs/Message` | `ntrip:=true` のとき |
 
 ## トピック
 
