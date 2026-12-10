@@ -7,6 +7,7 @@ import json
 import math
 import threading
 import time
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import rclpy
@@ -15,6 +16,8 @@ from rclpy.node import Node
 from rover_interfaces.msg import (CompassReading, GnssCompassStatus, GnssStatus,
                                   LocalizationStatus)
 from sensor_msgs.msg import NavSatFix
+
+from .core import circular_mean, wrap180
 
 FIELDS = {
     'gnss': ('rtk', 'fix_type', 'num_sv', 'lat_deg', 'lon_deg', 'height_m', 'h_msl_m',
@@ -45,6 +48,8 @@ class MonitorNode(Node):
         self._data = {}
         self._track = []          # recent (e, n) of localization/pose
         self._last_track_t = 0.0
+        self._compass_buf = deque()   # (time, true heading, field ratio) of the last 5 s
+        self._marks = []              # heading check: reference direction vs compass
         subs = [(GnssStatus, 'gnss/status', 'gnss'), (CompassReading, 'compass/reading', 'compass'),
                 (GnssCompassStatus, 'localization/gnss_compass_status', 'gc'),
                 (LocalizationStatus, 'localization/status', 'phone')]
@@ -56,6 +61,27 @@ class MonitorNode(Node):
         node = self
 
         class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                from urllib.parse import parse_qs, urlparse
+                url = urlparse(self.path)
+                q = parse_qs(url.query)
+                if url.path == '/mark':
+                    try:
+                        result = node.mark(float(q['ref'][0]))
+                    except (KeyError, ValueError):
+                        result = {'error': 'ref (degrees) is required'}
+                elif url.path == '/clear':
+                    result = node.clear_marks()
+                else:
+                    self.send_error(404)
+                    return
+                body = json.dumps(result).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
             def do_GET(self):
                 if self.path.startswith('/data.json'):
                     body = json.dumps(node.snapshot()).encode()
@@ -84,6 +110,11 @@ class MonitorNode(Node):
     def _store(self, key, msg):
         with self._lock:
             self._data[key] = ({f: clean(getattr(msg, f)) for f in FIELDS[key]}, time.time())
+            if key == 'compass' and math.isfinite(msg.true_heading_deg):
+                now = time.time()
+                self._compass_buf.append((now, msg.true_heading_deg, msg.field_ratio))
+                while self._compass_buf and self._compass_buf[0][0] < now - 5.0:
+                    self._compass_buf.popleft()
 
     def _on_fix(self, msg):
         with self._lock:
@@ -100,11 +131,49 @@ class MonitorNode(Node):
                 self._track.append((round(p.x, 3), round(p.y, 3)))
                 del self._track[:-600]
 
+    def mark(self, ref):
+        """Heading check: the sensor X arrow points to `ref` (deg from true north) now."""
+        with self._lock:
+            recent = [(h, fr) for (t, h, fr) in self._compass_buf if t >= time.time() - 2.0]
+            if len(recent) < 3:
+                return {'error': 'no compass data in the last 2 s'}
+            hs = [h for h, _ in recent]
+            mean = circular_mean(hs, [1.0] * len(hs)) % 360.0
+            spread = max(abs(wrap180(h - mean)) for h in hs)
+            self._marks.append({'ref': ref % 360.0, 'measured': round(mean, 2),
+                                'error': round(wrap180(mean - ref), 2),
+                                'spread': round(spread, 2),
+                                'field_ratio': round(sum(fr for _, fr in recent) / len(recent), 3),
+                                'time': time.strftime('%H:%M:%S')})
+            self.get_logger().info(f'heading check: ref {ref:.1f} measured {mean:.1f} '
+                                   f'error {wrap180(mean - ref):+.1f}')
+            return {'ok': True}
+
+    def clear_marks(self):
+        with self._lock:
+            self._marks.clear()
+        return {'ok': True}
+
+    def _mark_summary(self):
+        if not self._marks:
+            return None
+        errs = [m['error'] for m in self._marks]
+        offset = circular_mean(errs, [1.0] * len(errs))
+        resid = [wrap180(e - offset) for e in errs]
+        comp = self._data.get('compass')
+        mount = comp[0].get('mount_yaw_deg') if comp else None
+        return {'offset': round(offset, 2), 'n': len(errs),
+                'max_residual': round(max(abs(r) for r in resid), 2),
+                'suggested_mount_yaw_deg': None if mount is None
+                else round(wrap180(mount - offset), 1)}
+
     def snapshot(self):
         now = time.time()
         with self._lock:
             out = {k: dict(v, age_s=round(now - t, 2)) for k, (v, t) in self._data.items()}
             out['track'] = list(self._track)
+            out['marks'] = list(self._marks)
+            out['mark_summary'] = self._mark_summary()
         return out
 
     def destroy_node(self):
@@ -133,6 +202,7 @@ table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td{p
 .stale{opacity:.4}.warn{color:var(--bad);font-weight:650}
 .row{display:flex;gap:14px;align-items:center;margin-bottom:8px}
 canvas{width:100%;display:block}
+button{font:inherit;padding:6px 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}button:active{background:var(--line)}input{font:inherit;padding:5px 8px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
 </style></head><body>
 <header><h1>Rover monitor</h1><span id="conn">接続中…</span></header>
 <main>
@@ -150,6 +220,14 @@ canvas{width:100%;display:block}
 <section class="card"><h2>軌跡（ENU、最新 5 分）<span class="age" id="a-pose"></span></h2>
  <canvas id="track" width="600" height="420"></canvas>
  <table id="t-pose"></table></section>
+<section class="card"><h2>コンパスの向きの確認</h2>
+ <div style="color:var(--mute);font-size:14px;margin-bottom:8px">基板の <b>X の矢印</b>を下の方角に向け、2 秒ほど静止させてからボタンを押します。4 方向そろえると、ずれが一定か（取り付けや偏角）、向きで変わるか（校正）が分かります。</div>
+ <div class="row" style="flex-wrap:wrap;gap:8px">
+  <button onclick="mark(0)">北 0°</button><button onclick="mark(90)">東 90°</button><button onclick="mark(180)">南 180°</button><button onclick="mark(270)">西 270°</button>
+  <input id="refdeg" type="number" step="0.1" placeholder="角度" style="width:80px"><button onclick="mark(+$('refdeg').value)">この角度</button>
+  <button onclick="clearMarks()" style="margin-left:auto">消す</button></div>
+ <div id="markmsg" style="font-size:13px;color:var(--bad)"></div>
+ <table id="t-marks"></table><div id="marksum" style="margin-top:8px"></div></section>
 <section class="card" id="c-phone" style="display:none"><h2>スマホ併用モード<span class="age" id="a-phone"></span></h2><table id="t-phone"></table></section>
 </main>
 <script>
@@ -178,7 +256,15 @@ function track(pts,cur){const cv=$('track'),x=cv.getContext('2d'),W=cv.width,H=c
 async function tick(){let d;try{const r=await fetch('data.json',{cache:'no-store'});d=await r.json();$('conn').textContent='更新 '+new Date().toLocaleTimeString()}
  catch(e){$('conn').textContent='Pi に接続できません';return}
  render(d)}
+async function mark(ref){if(!Number.isFinite(ref)){$('markmsg').textContent='角度を入れてください';return}
+ const r=await (await fetch('mark?ref='+ref,{method:'POST'})).json();$('markmsg').textContent=r.error||''}
+async function clearMarks(){await fetch('clear',{method:'POST'})}
 function render(d){
+ const mk=d.marks||[];
+ $('t-marks').innerHTML=mk.length?'<tr><td>向けた方角</td><td>コンパス → ずれ（ゆれ）</td></tr>'+mk.map(m=>`<tr><td>${f(m.ref,1,'°')}　<span style="font-size:12px">${m.time}</span></td><td>${f(m.measured,1,'°')} → <b>${m.error>0?'+':''}${f(m.error,1,'°')}</b>（±${f(m.spread,1)}）${Math.abs(m.field_ratio-1)>0.15?' <span class="warn">磁気の乱れ</span>':''}</td></tr>`).join(''):'';
+ const sm=d.mark_summary;$('marksum').innerHTML=!sm?'':`平均のずれ <b>${sm.offset>0?'+':''}${f(sm.offset,1,'°')}</b>（${sm.n} 回、平均からの最大差 ${f(sm.max_residual,1,'°')}）`+
+  (sm.max_residual>10?'<br><span class="warn">方角によってずれが違います：一定のずれではなく、校正のずれか周りの磁気の影響です</span>':'')+
+  (sm.suggested_mount_yaw_deg!=null?`<br>補正値の候補: mount_yaw_deg = <b>${f(sm.suggested_mount_yaw_deg,1)}</b>`:'');
  const g=d.gnss,c=d.compass,gc=d.gc,fx=d.fix,ps=d.pose;
  $('c-gnss').classList.toggle('stale',age('gnss',g));
  if(g){badge($('g-rtk'),g.rtk);$('g-hacc').textContent='±'+f(g.h_acc_m,3,' m');

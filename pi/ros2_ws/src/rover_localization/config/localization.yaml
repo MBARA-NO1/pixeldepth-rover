@@ -13,7 +13,7 @@ witmotion_compass:
     baud: 9600
     calibration_file: ~/compass_calib/mag_calib_20261210.json
     declination_deg: -8.4      # Tottori, west 8.4 deg
-    mount_yaw_deg: 0.0         # TODO: from the "witmotion-trajectory" difference in the localizer log
+    mount_yaw_deg: 0.0         # TODO: measure outdoors (indoor checks on 2026-12-10 were off by 50-100 deg)
     field_tolerance: 0.15      # |m| more than 15 % off the calibration -> disturbed
     dip_ref_deg: 43.0          # measured in the calibration recording of 2026-12-10
     dip_tolerance_deg: 10.0

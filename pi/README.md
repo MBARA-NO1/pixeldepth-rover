@@ -71,6 +71,7 @@ ros2 launch rover_localization localization.launch.py gnss:=false   # GNSS は r
 | `localizer` | 下の方法で変換を推定し、スマホの pose ごとに出力 |
 
 **今の値を見る:** 起動すると、Web のモニター（`monitor` ノード）も動きます。同じネットワークのスマホや PC のブラウザで `http://<Pi の IP>:8080/`（研究室の Wi-Fi では今 `http://192.168.4.110:8080/`、AP にしたら `http://192.168.50.1:8080/`）を開くと、自己位置・GPS・コンパスの値と軌跡が 0.5 秒ごとに更新されます。3 秒以上更新がない値は薄く表示します。開けないときは Pi のファイアウォールで `sudo ufw allow 8080/tcp`。止めるときは `monitor:=false`。
+- **コンパスの向きの確認**（ページの下）: 基板の決めた辺（X の矢印など）を北・東・南・西に向けてボタンを押すと、方角ごとのずれ、平均のずれ、`mount_yaw_deg` の候補が出ます。記録はモニターを止めると消えます。**建物の中では磁気が乱れて当てにならない**（2026-12-10 の室内の確認では、同じ方角で 50〜107° ずれた）ので、屋外の建物や車から離れた場所で使います
 
 **GPS＋コンパスだけのモード（`mode:=gnss_compass`、既定）:** `gnss_compass_localizer` が、GNSS の位置と WitMotion の方位から、ローバーの位置と向きを出します（`/localization/pose`、`/localization/fix`、tf `enu` → `base_link`、状態は `/localization/gnss_compass_status`）。
 - 方位はコンパス。RTK（`h_acc` ≤ 0.10 m）でまっすぐ 1 m 以上走るたびに、走った方向とコンパスの差（取り付けのずれ＋周りの磁気の影響）を測り、平均して差し引きます（`heading_source: compass-bias`）。曲がっているとき、バックしているときは測りません
