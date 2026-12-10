@@ -206,6 +206,7 @@ QoS は特記がなければ RELIABLE・VOLATILE・KEEP_LAST 10（rclpy の既�
   - 「Pi連携」ボタンの長押しは ROS_DOMAIN_ID の設定に変更
   - cleartext は禁止に戻した（HTTP と WebSocket の通信がなくなったため）
 - [x] v0.8: 実機で rover-d と通信（2026-12-10、研究室の Wi-Fi）。4章の全トピックと、`/pi/status` の表示を確認
+  - 時刻の実測（30 秒、Pi で受信時刻 − `header.stamp`）: pose 10.0 Hz で 150〜292 ms（中央 175 ms）、obstacles 1.7 Hz で 161〜335 ms（中央 247 ms）。うち 150〜180 ms は ARCore の撮影から `update()` までの遅れ（3.2）なので、通信と送信処理の分は中央で 10 ms 程度。全件 `time_synced = true`、`header.stamp` は `phone_mono_ns + offset_ns` と一致。オフセットのばらつき 0.7 ms、往復 3.4 ms
 - [ ] Pi の AP（`rover-d-link`）で確認する
 - [ ] Android 17 がデバッグ版の起動時に「16 KB アライメントではありません」と警告する（jros2 のネイティブライブラリ）。Pixel 6a は 4 KB ページなので動作には影響しない。16 KB ページの端末に載せるときは jros2 側の対応を確認する
 
