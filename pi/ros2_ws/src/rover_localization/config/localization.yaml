@@ -36,3 +36,18 @@ localizer:
     compass_tau_s: 10.0
     fallback_hacc_m: 5.0                 # NavSatFix without covariance
     datum: [.nan, .nan, .nan]            # lat, lon, ellipsoid height; NaN = first GNSS fix
+
+gnss_compass_localizer:     # mode:=gnss_compass (no phone)
+  ros__parameters:
+    antenna_offset: [0.0, 0.0, 0.0]   # antenna relative to the rover point: forward, right, up (m)
+    compass_sigma_deg: 5.0
+    learn_bias: true                  # learn compass - RTK track while driving straight
+    track_min_dist_m: 1.0
+    track_max_hacc_m: 0.10            # RTK fixed (or very good float) only
+    track_max_turn_deg: 10.0
+    publish_rate_hz: 10.0
+    datum: [.nan, .nan, .nan]         # NaN = first GNSS fix
+
+monitor:                    # web page with the live values: http://<Pi>:8080/
+  ros__parameters:
+    port: 8080

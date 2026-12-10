@@ -9,6 +9,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/GnssStatus.msg"
   "msg/CompassReading.msg"
   "msg/LocalizationStatus.msg"
+  "msg/GnssCompassStatus.msg"
   DEPENDENCIES std_msgs
 )
 

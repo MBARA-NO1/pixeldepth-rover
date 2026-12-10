@@ -27,6 +27,8 @@ setup(
             'f9p_gnss = rover_localization.gnss_node:main',
             'witmotion_compass = rover_localization.compass_node:main',
             'localizer = rover_localization.localizer_node:main',
+            'gnss_compass_localizer = rover_localization.gnss_compass_node:main',
+            'monitor = rover_localization.monitor_node:main',
         ],
     },
 )

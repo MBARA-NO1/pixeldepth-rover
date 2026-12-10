@@ -56,8 +56,9 @@ colcon test-result --verbose
 スマホの VIO（ARCore の自己位置）、RTK GNSS、コンパスから、カメラの位置（ENU と緯度経度）と方位を出します。仕様書 6.3 の `phone_map` → ENU の変換を、`map_epoch` ごとに推定します。
 
 ```bash
-ros2 launch phone_bridge phone_bridge.launch.py                 # スマホ側（別の端末）
-ros2 launch rover_localization localization.launch.py           # GNSS＋NTRIP、WitMotion、localizer
+ros2 launch rover_localization localization.launch.py           # GPS＋コンパスだけ（スマホなし、既定）
+ros2 launch phone_bridge phone_bridge.launch.py                 # スマホも使う場合（別の端末）
+ros2 launch rover_localization localization.launch.py mode:=phone   # GNSS＋NTRIP、WitMotion、localizer
 ros2 launch rover_localization localization.launch.py ntrip:=false
 ros2 launch rover_localization localization.launch.py gnss:=false   # GNSS は rover_gnss（ublox_dgnss）で出す場合
 ```
@@ -69,7 +70,15 @@ ros2 launch rover_localization localization.launch.py gnss:=false   # GNSS は r
 | `witmotion_compass` | `/dev/ttyUSB0` の WitMotion。校正（`~/compass_calib/mag_calib_20261210.json`）、傾き補正、偏角（-8.4°）→ `/compass/reading`。磁場の大きさや伏角が校正時とずれたら `disturbed` |
 | `localizer` | 下の方法で変換を推定し、スマホの pose ごとに出力 |
 
-**方位（θ = `phone_map` の前方向の真北からの方位）の決め方**
+**今の値を見る:** 起動すると、Web のモニター（`monitor` ノード）も動きます。同じネットワークのスマホや PC のブラウザで `http://<Pi の IP>:8080/`（研究室の Wi-Fi では今 `http://192.168.4.110:8080/`、AP にしたら `http://192.168.50.1:8080/`）を開くと、自己位置・GPS・コンパスの値と軌跡が 0.5 秒ごとに更新されます。3 秒以上更新がない値は薄く表示します。開けないときは Pi のファイアウォールで `sudo ufw allow 8080/tcp`。止めるときは `monitor:=false`。
+
+**GPS＋コンパスだけのモード（`mode:=gnss_compass`、既定）:** `gnss_compass_localizer` が、GNSS の位置と WitMotion の方位から、ローバーの位置と向きを出します（`/localization/pose`、`/localization/fix`、tf `enu` → `base_link`、状態は `/localization/gnss_compass_status`）。
+- 方位はコンパス。RTK（`h_acc` ≤ 0.10 m）でまっすぐ 1 m 以上走るたびに、走った方向とコンパスの差（取り付けのずれ＋周りの磁気の影響）を測り、平均して差し引きます（`heading_source: compass-bias`）。曲がっているとき、バックしているときは測りません
+- コンパスが乱れている（`disturbed`）ときは、直前に走った方向を使い、それも古くなったら最後の方位を保ちます（不確かさは 1°/秒ずつ増やす）
+- ログの `-> witmotion_compass.mount_yaw_deg += x` の値を設定に入れると、次からは最初から補正された方位になります
+- `antenna_offset`: ローバーの基準点から見たアンテナの位置（前・右・上、m）
+
+**スマホも使うモード（`mode:=phone`）の方位（θ = `phone_map` の前方向の真北からの方位）の決め方**
 1. コンパス: WitMotion（車体の方位）とスマホのコンパス（カメラの視線方位）。それぞれ「方位 − VIO の yaw」を 10 秒の時定数で平均
 2. 軌跡合わせ: RTK の精度が良い（`h_acc` ≤ 0.20 m）位置が、VIO 上で 5 m 以上の広がりになったら、RTK の軌跡と VIO の軌跡を 2 次元で重ね合わせて θ を求める。いちばん正確なので、これが使えるときは、大きく食い違うコンパスは使わない。止まっても直前の値を保つ（不確かさは 1°/分ずつ増やす）
 3. 使える値を不確かさの逆数の 2 乗で重み付けして合成
@@ -91,7 +100,7 @@ ros2 launch rover_localization localization.launch.py gnss:=false   # GNSS は r
 - `localizer.antenna_to_camera`: アンテナからカメラまで（前・右・上、m）。巻尺で測る
 - `witmotion_compass.mount_yaw_deg`: 車体の前方向と WitMotion の X 軸のずれ。RTK FIX で 5 m 以上走ると、`localizer` のログに `witmotion-trajectory=+x.x` が出るので、その符号を反対にした値を入れる（スマホのコンパスも `phone_compass-trajectory` で同じように確かめられる）
 
-テスト: `cd src/rover_localization && python3 -m pytest test`（ROS なしで動く 20 件）
+テスト: `cd src/rover_localization && python3 -m pytest test`（ROS なしで動く 26 件）
 
 ## GNSS と NTRIP（仕様書 9 章 項目 3）
 
