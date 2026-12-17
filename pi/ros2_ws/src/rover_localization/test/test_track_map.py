@@ -80,6 +80,23 @@ def test_segments_split_on_rtk_change_and_gap(rec):
     assert rec.length_m == pytest.approx(5.0, abs=0.01)       # the gap is not counted
 
 
+def test_standing_still_is_not_a_gap(rec):
+    t0 = 1_800_000_000.0
+    add(rec, t0, 0.0, 0.0)
+    for k in range(1, 20):                                    # 19 s standing: thinned out
+        assert not add(rec, t0 + k, 0.01, 0.0)
+    assert add(rec, t0 + 20, 1.0, 0.0)                        # drives off
+    assert [len(p) for _, p in rec.segments()] == [2]
+    assert rec.length_m == pytest.approx(1.0, abs=0.01)
+
+
+def test_gap_starts_a_new_segment_even_without_moving(rec):
+    t0 = 1_800_000_000.0
+    add(rec, t0, 0.0, 0.0)
+    assert add(rec, t0 + 10, 0.01, 0.0)                       # 10 s without any solution
+    assert [len(p) for _, p in rec.segments()] == [1, 1]
+
+
 def test_files_written(rec):
     t0 = 1_800_000_000.0
     for k in range(5):

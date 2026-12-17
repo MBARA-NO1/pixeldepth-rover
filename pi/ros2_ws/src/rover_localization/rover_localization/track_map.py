@@ -16,7 +16,7 @@ from .geo import EnuFrame
 
 CSV_FIELDS = ('time_iso', 't_unix', 'lat_deg', 'lon_deg', 'height_m', 'h_msl_m', 'e_m', 'n_m',
               'u_m', 'rtk', 'fix_type', 'num_sv', 'h_acc_m', 'v_acc_m', 'speed_mps',
-              'course_deg', 'rtcm_age_s')
+              'course_deg', 'rtcm_age_s', 'new_segment')
 QUALITIES = ('fixed', 'float', 'other')
 
 
@@ -50,7 +50,8 @@ class TrackRecorder:
         self._reset()
 
     def _reset(self):
-        self.points = []         # (t_unix, lat, lon, h, e, n, u, quality)
+        self.points = []         # (t_unix, lat, lon, h, e, n, u, quality, new_segment)
+        self._last_valid_t = None  # last accepted solution, recorded or thinned out
         self.frame = None
         self.length_m = 0.0
         self.counts = {q: 0 for q in QUALITIES}
@@ -94,20 +95,24 @@ class TrackRecorder:
             self.frame = EnuFrame(lat, lon, h)
         e, n, u = self.frame.to_enu(lat, lon, h)
         q = quality(rtk)
+        # A gap is a time without usable solutions, not a pause thinned out while standing still.
+        gap = self._last_valid_t is not None and t_unix - self._last_valid_t > self.gap_s
+        self._last_valid_t = t_unix
         if self.points:
             p = self.points[-1]
             step = math.hypot(e - p[4], n - p[5])
-            if step < self.min_step_m and q == p[7]:
+            if step < self.min_step_m and q == p[7] and not gap:
                 return False                    # standing still: keep the file small
-            if t_unix - p[0] <= self.gap_s:
+            if not gap:
                 self.length_m += step
-        self.points.append((t_unix, lat, lon, h, e, n, u, q))
+        new_seg = not self.points or gap
+        self.points.append((t_unix, lat, lon, h, e, n, u, q, new_seg))
         self.counts[q] += 1
         iso = datetime.datetime.fromtimestamp(t_unix).isoformat(timespec='milliseconds')
         self._csv[1].writerow((iso, f'{t_unix:.3f}', f'{lat:.9f}', f'{lon:.9f}', f'{h:.3f}',
                                _num(h_msl, 3), f'{e:.3f}', f'{n:.3f}', f'{u:.3f}', rtk, fix_type,
                                num_sv, _num(h_acc, 3), _num(v_acc, 3), _num(speed, 3),
-                               _num(course, 1), _num(rtcm_age, 1)))
+                               _num(course, 1), _num(rtcm_age, 1), int(new_seg)))
         self._csv[0].flush()
         return True
 
@@ -124,12 +129,13 @@ class TrackRecorder:
     # --- output ---
     def segments(self):
         """[(quality, [points])]: a new line where the RTK class changes (sharing the point,
-        so the drawn track stays connected) or where more than gap_s passed (a real gap)."""
+        so the drawn track stays connected) or after a gap of more than gap_s without usable
+        solutions (standing still is not a gap: those samples are only thinned out)."""
         segs = []
         for p in self.points:
             if segs:
                 q, pts = segs[-1]
-                if p[0] - pts[-1][0] > self.gap_s:
+                if p[8]:
                     segs.append((p[7], [p]))
                     continue
                 if p[7] != q:

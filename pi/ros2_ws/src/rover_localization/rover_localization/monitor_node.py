@@ -174,7 +174,7 @@ class MonitorNode(Node):
         return {'ok': r.success, 'message': r.message} if r.success else {'error': r.message}
 
     def map_track(self, start):
-        """Points of the current/last recording from index `start`: [[e, n, quality, t], ...].
+        """Points of the current/last recording from index `start`: [[e, n, quality, t, new_segment], ...].
         Reads only what was appended to track.csv since the last request."""
         with self._lock:
             st = self._data.get('map', ({}, 0))[0]
@@ -194,7 +194,8 @@ class MonitorNode(Node):
                             continue
                         try:
                             q = r[9] if r[9] in ('fixed', 'float') else 'other'
-                            c['rows'].append([float(r[6]), float(r[7]), q, float(r[1])])
+                            brk = len(r) > 17 and r[17] == '1'
+                            c['rows'].append([float(r[6]), float(r[7]), q, float(r[1]), brk])
                         except (IndexError, ValueError):
                             pass
             start = max(0, min(start, len(c['rows'])))
@@ -355,7 +356,7 @@ function drawMap(pts,cur){const cv=$('map'),x=cv.getContext('2d'),W=cv.width,H=c
  for(let g=Math.ceil((cx-W/2/s)/step)*step;g<cx+W/2/s;g+=step){const [a]=P(g,0);x.moveTo(a,0);x.lineTo(a,H)}
  for(let g=Math.ceil((cy-H/2/s)/step)*step;g<cy+H/2/s;g+=step){const [,b]=P(0,g);x.moveTo(0,b);x.lineTo(W,b)}x.stroke();
  const col={fixed:'#1a7f4b',float:'#e0a030',other:'#c0392b'};x.lineWidth=5;x.lineCap='round';x.lineJoin='round';
- for(let i=1;i<pts.length;i++){const p=pts[i],q=pts[i-1];if(p[3]-q[3]>3)continue;x.strokeStyle=col[p[2]];x.beginPath();x.moveTo(...P(q[0],q[1]));x.lineTo(...P(p[0],p[1]));x.stroke()}
+ for(let i=1;i<pts.length;i++){const p=pts[i],q=pts[i-1];if(p[4])continue;x.strokeStyle=col[p[2]];x.beginPath();x.moveTo(...P(q[0],q[1]));x.lineTo(...P(p[0],p[1]));x.stroke()}
  if(pts.length===1){x.fillStyle=col[pts[0][2]];x.beginPath();x.arc(...P(pts[0][0],pts[0][1]),5,0,7);x.fill()}
  if(pts.length){const [a,b]=P(pts[0][0],pts[0][1]);x.strokeStyle=cs.getPropertyValue('--ink');x.lineWidth=3;x.beginPath();x.arc(a,b,9,0,7);x.stroke();x.fillStyle=cs.getPropertyValue('--ink');x.font='22px system-ui';x.fillText('スタート',a+14,b-10)}
  if(cur){const [a,b]=P(...cur);x.fillStyle=cs.getPropertyValue('--accent');x.strokeStyle='#fff';x.lineWidth=3;x.beginPath();x.arc(a,b,11,0,7);x.fill();x.stroke()}
