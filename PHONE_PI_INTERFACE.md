@@ -3,7 +3,7 @@
 Pixel 6a アプリ（Android 側セッション）と Raspberry Pi 5（ROS 2 Jazzy 側セッション）の取り決めです。
 **両セッションはこのファイルだけを共通の前提とします。** 変更したらバージョンを上げ、末尾の変更履歴に書いてください。
 
-- 状態: Android 側は実装済みで、実機（Pixel 6a）とテスト用サーバーで通信を確認済み。Pi 側は `phone_interfaces` と `phone_bridge` を実装し、ダミーのスマホと実機（研究室の Wi-Fi 経由）で確認済み。`geo_mapper` と Wi-Fi アクセスポイントへの切り替えはまだ（9章）
+- 状態: Android 側は実装済みで、実機（Pixel 6a）とテスト用サーバーで通信を確認済み。Pi 側は `phone_interfaces` と `phone_bridge` を実装し、ダミーのスマホと実機（研究室の Wi-Fi 経由）で確認済み。`geo_mapper` は RTK の軌跡の記録だけ実装済み（障害物・マーカーはまだ）。Wi-Fi アクセスポイントへの切り替えはまだ（9章）
 - 対象: Pixel 6a アプリ（ARCore Depth / ArUco / 床障害物マップ）、Pi 5（Ubuntu 24.04、ROS 2 Jazzy、simpleRTK2B = u-blox ZED-F9P）
 - 利用環境: 屋外の砂地。スマホは地面から約 0.40 m の高さに固定
 

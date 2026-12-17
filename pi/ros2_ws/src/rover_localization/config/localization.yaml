@@ -48,6 +48,15 @@ gnss_compass_localizer:     # mode:=gnss_compass (no phone)
     publish_rate_hz: 10.0
     datum: [.nan, .nan, .nan]         # NaN = first GNSS fix
 
+geo_mapper:                 # GNSS track map: start/stop from the monitor page
+  ros__parameters:
+    output_dir: ~/maps        # one folder per recording: <YYYYmmdd_HHMMSS>/track.csv, .geojson, info.json
+    autostart: false          # true: start recording when the node starts
+    min_step_m: 0.05          # a new point only after moving this far (or when the RTK state changes)
+    max_hacc_m: 1.0           # solutions less accurate than this are not recorded
+    gap_s: 3.0                # no GNSS for longer than this -> the line is broken there
+    save_period_s: 5.0        # rewrite GeoJSON / info.json and sync to the SD card
+
 monitor:                    # web page with the live values: http://<Pi>:8080/
   ros__parameters:
     port: 8080

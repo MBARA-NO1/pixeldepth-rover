@@ -69,6 +69,7 @@ ros2 launch rover_localization localization.launch.py gnss:=false   # GNSS は r
 | `f9p_gnss` | `/dev/ttyACM0` の UBX NAV-PVT（今の受信機設定では 1 Hz）→ `/fix`、`/gnss/status`。NTRIP の RTCM を受信機に書き込む。**apt や udev の設定は不要**（受信機の設定も変えない） |
 | `witmotion_compass` | `/dev/ttyUSB0` の WitMotion。校正（`~/compass_calib/mag_calib_20261210.json`）、傾き補正、偏角（-8.4°）→ `/compass/reading`。磁場の大きさや伏角が校正時とずれたら `disturbed` |
 | `localizer` | 下の方法で変換を推定し、スマホの pose ごとに出力 |
+| `geo_mapper` | RTK の軌跡を `~/maps/` に記録（下の「GPS マッピング」） |
 
 **今の値を見る:** 起動すると、Web のモニター（`monitor` ノード）も動きます。同じネットワークのスマホや PC のブラウザで `http://<Pi の IP>:8080/`（研究室の Wi-Fi では今 `http://192.168.4.110:8080/`、AP にしたら `http://192.168.50.1:8080/`）を開くと、自己位置・GPS・コンパスの値と軌跡が 0.5 秒ごとに更新されます。3 秒以上更新がない値は薄く表示します。開けないときは Pi のファイアウォールで `sudo ufw allow 8080/tcp`。止めるときは `monitor:=false`。
 - **コンパスの向きの確認**（ページの下）: 基板の決めた辺（X の矢印など）を北・東・南・西に向けてボタンを押すと、方角ごとのずれ、平均のずれ、`mount_yaw_deg` の候補が出ます。記録はモニターを止めると消えます。**建物の中では磁気が乱れて当てにならない**（2026-12-10 の室内の確認では、同じ方角で 50〜107° ずれた）ので、屋外の建物や車から離れた場所で使います
@@ -101,7 +102,26 @@ ros2 launch rover_localization localization.launch.py gnss:=false   # GNSS は r
 - `localizer.antenna_to_camera`: アンテナからカメラまで（前・右・上、m）。巻尺で測る
 - `witmotion_compass.mount_yaw_deg`: 車体の前方向と WitMotion の X 軸のずれ。RTK FIX で 5 m 以上走ると、`localizer` のログに `witmotion-trajectory=+x.x` が出るので、その符号を反対にした値を入れる（スマホのコンパスも `phone_compass-trajectory` で同じように確かめられる）
 
-テスト: `cd src/rover_localization && python3 -m pytest test`（ROS なしで動く 26 件）
+### GPS マッピング（`geo_mapper`）
+
+RTK の走行軌跡を記録して、地図ファイルにします（仕様書 7 章の `geo_mapper`。今は軌跡だけ。スマホの障害物・ArUco マーカーは後で同じフォルダに足す予定）。`localization.launch.py` で一緒に起動します（止めるときは `mapper:=false`）。
+
+- **使い方:** モニター（`http://<Pi の IP>:8080/`）のいちばん上の「GPS マッピング」で **● 記録開始** → 走る → **■ 停止して保存**。記録中は、軌跡が RTK の状態で色分けされて描かれます（緑 FIX、橙 Float、赤 それ以外）。もう一度「記録開始」を押すと、今の記録を保存して新しいフォルダで始めます。launch を Ctrl-C で止めたときも保存します
+- **位置の出どころ:** `/gnss/status`（受信機の測位結果そのもの、アンテナの位置、1 Hz）。コンパスを使わないので、コンパスが乱れていても記録できます
+- **間引き:** 前の点から `min_step_m`（5 cm）以上動いたときだけ記録（止まっている間は増えない）。RTK の状態が変わったときは動いていなくても記録。`h_acc` が `max_hacc_m`（1.0 m）より悪い測位は捨てる（モニターに件数を表示）
+- **保存先:** `~/maps/<YYYYmmdd_HHMMSS>/`
+
+| ファイル | 内容 |
+|---|---|
+| `track.csv` | 1 点 1 行（届くたびに書き足す）: 時刻、緯度経度、楕円体高・標高、最初の点からの東・北・上（m）、RTK 状態、衛星数、水平・垂直精度、速度、進行方向、補正データの古さ |
+| `track.geojson` | 軌跡の線（RTK の状態が変わるところ、3 秒以上途切れたところで分ける。`rtk` と色 `stroke` の属性つき）。QGIS、Google Earth、geojson.io などで開ける |
+| `info.json` | 開始時刻、記録時間、距離、点の数（FIX / Float / それ以外）、除外した数、原点、設定 |
+
+GeoJSON と info.json は 5 秒ごとに書き直し、CSV と一緒に SD カードへ確実に書き込みます（`fsync`。電源が急に切れても、それまでの分は残る）。
+- サービスでも操作できます: `ros2 service call /map/start std_srvs/srv/Trigger`、`/map/stop`。状態は `/map/status`（`std_msgs/String` の JSON、latched）
+- 緯度経度の分解能は NAV-PVT の 1e-7°（約 1 cm）
+
+テスト: `cd src/rover_localization && python3 -m pytest test`（ROS なしで動く 33 件）
 
 ## GNSS と NTRIP（仕様書 9 章 項目 3）
 
