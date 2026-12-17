@@ -2,21 +2,23 @@
 
 スマホとの取り決めは `../PHONE_PI_INTERFACE.md` だけです。この下は、その 9 章の作業項目の実装です。
 
-## 進捗（2026-12-10 時点、仕様書 v0.8 の 9 章）
+## 進捗（2026-12-17 時点、仕様書 v0.10 の 9 章）
 
 | 項目 | 内容 | 状態 |
 |---|---|---|
 | 1. `phone_interfaces` | メッセージ定義 | 実装済み |
 | 1. `phone_bridge` | WebSocket サーバ（`ws://<Pi>:8765/phone`）、時刻同期、JSON → ROS 2 メッセージ | 実装済み。ダミーのスマホと、実機の Pixel 6a（研究室の Wi-Fi 経由）で確認済み |
-| 自己位置推定 `rover_localization` | 6.3 の変換の推定（スマホの VIO＋RTK＋コンパス 2 種類）、GNSS とコンパスのシリアル読み取り（sudo 不要） | 実装済み（2026-12-10）。単体テストと、実機の GNSS・コンパス＋ダミーのスマホで確認。**屋外の RTK FIX と実機のスマホではまだ** |
-| 1. `geo_mapper` | 変換した障害物とマーカーの地図化、障害物のクラスタリング、地図の保存 | 未着手 |
+| 自己位置推定 `rover_localization` | 6.3 の変換の推定（スマホの VIO＋RTK＋コンパス 2 種類）、GNSS とコンパスのシリアル読み取り（sudo 不要） | 実装済み（2026-12-10）。単体テストと、実機の GNSS・コンパス＋ダミーのスマホで確認。**屋外の RTK FIX は確認済み（2026-12-17）**。**実機のスマホと、屋外でのコンパスの向きの確認（`mount_yaw_deg`）はまだ** |
+| 1. `geo_mapper` | 変換した障害物とマーカーの地図化、障害物のクラスタリング、地図の保存 | **RTK の軌跡の記録だけ実装済み**（2026-12-17、ブランチ `feature/geo-mapper`、main には未マージ）。モニターから記録の開始・停止、`~/maps/` に CSV・GeoJSON で保存。屋外で記録を確認。**障害物とマーカーはまだ** |
 | 2. ダミーのスマホ | `ros2 run phone_bridge dummy_phone` と自動テスト（8 件） | 済 |
 | 3. `ublox_dgnss`・`ntrip_client` の launch | `rover_gnss`（下の「GNSS と NTRIP」） | launch は作成済み。**受信機での動作確認はまだ**（ドライバの apt インストールと udev ルールが必要） |
 | 4. chrony と GNSS による時刻同期 | | 未着手 |
 | 5. Pi の Wi-Fi アクセスポイント化（**192.168.50.1**） | `network/wifi_ap.sh`（下の「Wi-Fi アクセスポイント」） | 準備済み。**まだ切り替えていない**（研究室の Wi-Fi 以外の経路がないため） |
 
 - 実機のスマホとの接続（2026-12-05、Pi のログより）: pose 10.0 Hz、obstacles・markers 約 1.7 Hz、時刻同期の往復 約 5 ms、オフセットのばらつき 1〜2 ms（再接続直後の数秒は 20 ms 程度）、`map_reset` も反映
-- `antenna_to_camera`（6.4）は `phone_bridge` のパラメータとして宣言してあるだけで、使うのは `geo_mapper`（未着手）です
+- `antenna_to_camera`（6.4）は `phone_bridge` のパラメータとして宣言してあるだけで、使うのは `geo_mapper` の障害物・マーカーの変換（未実装）です
+- 屋外の RTK（2026-12-17、鳥取大の TTRU-RTCM3、`f9p_gnss`）: アンテナだけを外に置くと、補正データを流して約 1 分で RTK FIX（水平精度 1〜2 cm、衛星 13〜15 機）。ローバーに載せて**手で押して動かすと FIX が外れて** Float や single になり、止まって人が離れると FIX に戻った。人の体が近いと電波がさえぎられるため。走行テストはラジコンで操作するか、人が 2〜3 m 以上離れて行う
+- Float のときの表示の精度は楽観的: 2026-12-17 の記録では、表示 0.2 m 前後の Float から FIX に戻ったとき、位置が 1.0 m、高さが 1.1 m 跳んだ。精度が要る用途では FIX の点だけを使う
 
 ## 準備とビルド
 
@@ -121,11 +123,11 @@ GeoJSON と info.json は 5 秒ごとに書き直し、CSV と一緒に SD カ�
 - サービスでも操作できます: `ros2 service call /map/start std_srvs/srv/Trigger`、`/map/stop`。状態は `/map/status`（`std_msgs/String` の JSON、latched）
 - 緯度経度の分解能は NAV-PVT の 1e-7°（約 1 cm）
 
-テスト: `cd src/rover_localization && python3 -m pytest test`（ROS なしで動く 33 件）
+テスト: `cd src/rover_localization && python3 -m pytest test`（ROS なしで動く 35 件）
 
 ## GNSS と NTRIP（仕様書 9 章 項目 3）
 
-受信機は USB の ZED-F9P（`1546:01a9`）。ドライバは apt の `ublox_dgnss` 0.7.4（NTRIP クライアント `ntrip_client_node` も同じ一式に入っている）。
+受信機は USB の ZED-F9P（`1546:01a9`）。simpleRTK2B は、**「USB GPS」と書かれたポート**で Pi につなぐ（もう一方の「USB XBee」では `/dev/ttyACM0` が出てこない）。ドライバは apt の `ublox_dgnss` 0.7.4（NTRIP クライアント `ntrip_client_node` も同じ一式に入っている）。
 
 ### 初回の準備
 ```bash
