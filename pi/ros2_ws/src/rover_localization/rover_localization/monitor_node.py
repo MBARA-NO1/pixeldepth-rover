@@ -277,10 +277,10 @@ button{font:inherit;padding:6px 12px;border-radius:8px;border:1px solid var(--li
 </style></head><body>
 <header><h1>Rover monitor</h1><span id="conn">接続中…</span></header>
 <main>
-<section class="card" id="c-map" style="grid-column:1/-1"><h2>GPS マッピング（RTK の軌跡）<span class="age" id="a-map"></span></h2>
+<section class="card" id="c-map" style="grid-column:1/-1"><h2>GPS マッピング（軌跡・障害物・マーカー）<span class="age" id="a-map"></span></h2>
  <div class="row" style="flex-wrap:wrap;gap:8px"><span class="badge" id="m-state">-</span>
   <button id="m-start" onclick="mapCmd('start')">● 記録開始</button><button id="m-stop" onclick="mapCmd('stop')">■ 停止して保存</button>
-  <span style="font-size:13px;color:var(--mute);margin-left:auto">線の色: <b style="color:#1a7f4b">FIX</b> / <b style="color:#e0a030">Float</b> / <b style="color:#c0392b">それ以外</b>　● 今の位置</span></div>
+  <span style="font-size:13px;color:var(--mute);margin-left:auto">線の色: <b style="color:#1a7f4b">FIX</b> / <b style="color:#e0a030">Float</b> / <b style="color:#c0392b">それ以外</b>　● 今の位置　■ 障害物　<b style="color:#8e44ad">◆</b> ArUco</span></div>
  <div id="m-msg" style="font-size:13px;color:var(--bad)"></div>
  <div style="display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))">
   <canvas id="map" width="1000" height="620" style="grid-column:span 2;border:1px solid var(--line);border-radius:8px"></canvas>
@@ -345,8 +345,8 @@ async function pollMap(){if(mapBusy)return;mapBusy=true;
  mapBusy=false}
 async function mapCmd(c){if(c==='stop'&&!confirm('記録を停止して保存しますか？'))return;$('m-msg').textContent='';
  try{const r=await (await fetch('map/'+c,{method:'POST'})).json();$('m-msg').textContent=r.error||''}catch(e){$('m-msg').textContent='Pi に接続できません'}}
-function drawMap(pts,cur){const cv=$('map'),x=cv.getContext('2d'),W=cv.width,H=cv.height,cs=getComputedStyle(document.body);x.clearRect(0,0,W,H);
- const all=pts.map(p=>[p[0],p[1]]);if(cur)all.push(cur);
+function drawMap(pts,cur,obs,mks){obs=obs||[];mks=mks||[];const cv=$('map'),x=cv.getContext('2d'),W=cv.width,H=cv.height,cs=getComputedStyle(document.body);x.clearRect(0,0,W,H);
+ const all=pts.map(p=>[p[0],p[1]]);if(cur)all.push(cur);obs.forEach(o=>all.push([o[0],o[1]]));mks.forEach(m=>all.push([m[1],m[2]]));
  if(!all.length){x.fillStyle=cs.getPropertyValue('--mute');x.font='26px system-ui';x.fillText('「記録開始」を押すと、ここに軌跡が描かれます',24,44);return}
  const xs=all.map(p=>p[0]),ys=all.map(p=>p[1]);const cx=(Math.min(...xs)+Math.max(...xs))/2,cy=(Math.min(...ys)+Math.max(...ys))/2;
  const sx=Math.max(...xs)-Math.min(...xs),sy=Math.max(...ys)-Math.min(...ys);const s=Math.min(W/Math.max(sx*1.15,4),H/Math.max(sy*1.15,4));
@@ -359,20 +359,27 @@ function drawMap(pts,cur){const cv=$('map'),x=cv.getContext('2d'),W=cv.width,H=c
  for(let i=1;i<pts.length;i++){const p=pts[i],q=pts[i-1];if(p[4])continue;x.strokeStyle=col[p[2]];x.beginPath();x.moveTo(...P(q[0],q[1]));x.lineTo(...P(p[0],p[1]));x.stroke()}
  if(pts.length===1){x.fillStyle=col[pts[0][2]];x.beginPath();x.arc(...P(pts[0][0],pts[0][1]),5,0,7);x.fill()}
  if(pts.length){const [a,b]=P(pts[0][0],pts[0][1]);x.strokeStyle=cs.getPropertyValue('--ink');x.lineWidth=3;x.beginPath();x.arc(a,b,9,0,7);x.stroke();x.fillStyle=cs.getPropertyValue('--ink');x.font='22px system-ui';x.fillText('スタート',a+14,b-10)}
+ x.font='20px system-ui';
+ obs.forEach(o=>{const [a,b]=P(o[0],o[1]),r=Math.max(Math.max(o[2],o[3])*s/2,5);x.fillStyle=cs.getPropertyValue('--ink');x.globalAlpha=.75;x.fillRect(a-r,b-r,2*r,2*r);x.globalAlpha=1});
+ mks.forEach(m=>{const [a,b]=P(m[1],m[2]);x.fillStyle='#8e44ad';x.beginPath();x.moveTo(a,b-12);x.lineTo(a+12,b);x.lineTo(a,b+12);x.lineTo(a-12,b);x.closePath();x.fill();x.fillText('ID '+m[0],a+15,b+6)});
  if(cur){const [a,b]=P(...cur);x.fillStyle=cs.getPropertyValue('--accent');x.strokeStyle='#fff';x.lineWidth=3;x.beginPath();x.arc(a,b,11,0,7);x.fill();x.stroke()}
  x.strokeStyle=cs.getPropertyValue('--ink');x.fillStyle=cs.getPropertyValue('--ink');x.lineWidth=4;x.lineCap='butt';x.font='24px system-ui';
  x.beginPath();x.moveTo(24,H-24);x.lineTo(24+step*s,H-24);x.stroke();x.fillText((step<1?step.toFixed(step<0.1?2:1):step)+' m',28,H-36);x.fillText('N ↑',W-66,36)}
+const REJ={no_datum:'原点なし',no_localizer:'localizer なし',map_epoch_mismatch:'地図の世代違い',heading_uncertain:'方位が不確か',position_uncertain:'位置が不確か',no_transform:'変換なし',localizer_waiting_phone:'スマホ待ち',localizer_waiting_gnss:'GPS 待ち',localizer_waiting_heading:'方位待ち'};
 function mapCur(g,o){if(!g||!o||g.lat_deg==null||g.age_s>3)return null;const R=6378137,r=Math.PI/180;
  return [R*Math.cos(o.lat_deg*r)*(g.lon_deg-o.lon_deg)*r,R*(g.lat_deg-o.lat_deg)*r]}
 function renderMap(d){const m=d.map;age('map',m);const rec=!!(m&&m.recording);
  $('m-state').textContent=!m?'geo_mapper なし':rec?'記録中':'停止中';$('m-state').className='badge'+(rec?' b-ok':m?'':' b-bad');
  $('m-start').disabled=!m;$('m-stop').disabled=!rec;$('m-start').textContent=rec?'● 新しく記録し直す':'● 記録開始';
- drawMap(mapPts,m?mapCur(d.gnss,m.origin):null);if(!m||!m.dir){rows('t-map',[['保存先','~/maps/（記録を始めると作られます）']]);return}
+ drawMap(mapPts,m?mapCur(d.gnss,m.origin):null,m&&m.map_obstacles,m&&m.map_markers);if(!m||!m.dir){rows('t-map',[['保存先','~/maps/（記録を始めると作られます）']]);return}
  const c=m.counts||{},n=m.points||0,pc=v=>n?` (${(100*v/n).toFixed(0)}%)`:'';
  const dur=m.duration_s==null?'-':`${Math.floor(m.duration_s/60)} 分 ${Math.round(m.duration_s%60)} 秒`;
  rows('t-map',[['開始',(m.start||'-').replace('T',' ')],['記録時間',dur],['距離',f(m.length_m,1,' m')],['点の数',n],
   ['FIX / Float / それ以外',`${c.fixed||0}${pc(c.fixed||0)} / ${c.float||0}${pc(c.float||0)} / ${c.other||0}${pc(c.other||0)}`,n&&m.fixed_ratio<0.5?'warn':''],
-  ['精度が悪く除外（> '+f(m.settings&&m.settings.max_hacc_m,1,' m')+'）',m.skipped||0],['保存先',m.dir.replace(/^\/home\/[^/]+/,'~')]])}
+  ['精度が悪く除外（> '+f(m.settings&&m.settings.max_hacc_m,1,' m')+'）',m.skipped||0],
+  ...(m.objects?[['障害物（確定 / 候補）',`${m.objects.obstacles_confirmed} / ${m.objects.obstacle_clusters}`],
+   ['ArUco マーカー',m.objects.markers.length?m.objects.markers.map(i=>'ID '+i).join(', '):'なし'],
+   ['使わなかったスマホのデータ',Object.entries(m.objects.rejected_snapshots||{}).map(([k,v])=>`${REJ[k]||k} ${v}`).join('、')||'なし']]:[]),['保存先',m.dir.replace(/^\/home\/[^/]+/,'~')]])}
 function render(d){
  renderMap(d);
  const mk=d.marks||[];

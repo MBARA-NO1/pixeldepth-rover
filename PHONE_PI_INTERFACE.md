@@ -3,7 +3,7 @@
 Pixel 6a アプリ（Android 側セッション）と Raspberry Pi 5（ROS 2 Jazzy 側セッション）の取り決めです。
 **両セッションはこのファイルだけを共通の前提とします。** 変更したらバージョンを上げ、末尾の変更履歴に書いてください。
 
-- 状態: Android 側は実装済みで、実機（Pixel 6a）とテスト用サーバーで通信を確認済み。Pi 側は `phone_interfaces` と `phone_bridge` を実装し、ダミーのスマホと実機（研究室の Wi-Fi 経由）で確認済み。`geo_mapper` は RTK の軌跡の記録だけ実装済み（障害物・マーカーはまだ）。Wi-Fi アクセスポイントへの切り替えはまだ（9章）
+- 状態: Android 側は実装済みで、実機（Pixel 6a）とテスト用サーバーで通信を確認済み。Pi 側は `phone_interfaces` と `phone_bridge` を実装し、ダミーのスマホと実機（研究室の Wi-Fi 経由）で確認済み。`geo_mapper` は実装済み（RTK の軌跡、障害物・マーカーの地図。障害物・マーカーはダミーのスマホでのみ確認）。Wi-Fi アクセスポイントへの切り替えはまだ（9章）
 - 対象: Pixel 6a アプリ（ARCore Depth / ArUco / 床障害物マップ）、Pi 5（Ubuntu 24.04、ROS 2 Jazzy、simpleRTK2B = u-blox ZED-F9P）
 - 利用環境: 屋外の砂地。スマホは地面から約 0.40 m の高さに固定
 
@@ -263,7 +263,7 @@ ARCore の仕様ではフレームのタイムスタンプの時計の基準は�
    - [x] `rover_localization`（自己位置推定。6.3 の変換）（2026-12-10）。単体テスト 20 件、実機の GNSS とコンパス＋ダミーのスマホで動作確認。屋外での RTK FIX は確認済み（2026-12-17）。**実機のスマホでの確認はまだ**
    - [ ] `geo_mapper`
      - [x] RTK の軌跡の記録（2026-12-17）。`~/maps/<日時>/` に `track.csv`・`track.geojson`・`info.json`。モニターから記録の開始・停止
-     - [ ] 障害物とマーカーの変換、クラスタリング、保存（`obstacles.geojson`、`markers.geojson`）
+     - [x] 障害物とマーカーの変換、クラスタリング、保存（`obstacles.geojson`、`markers.geojson`、`observations.csv`）（2026-12-17）。ダミーのスマホで確認。**実機のスマホではまだ**
 2. ダミーのスマホクライアント（このファイルの JSON 例を送る Python スクリプト）でテストする。スマホなしで開発を進めるため
    - [x] `ros2 run phone_bridge dummy_phone`（2026-12-05）。pose 10 Hz、obstacles 2 Hz、時刻同期（localhost で往復 1 ms 以下）、`map_reset`、トラッキング喪失、3 秒のタイムアウトと再接続を確認。自動テストは `colcon test --packages-select phone_bridge`
    - [x] 実機のスマホと `phone_bridge` の接続（2026-12-05、研究室の Wi-Fi 経由。Pi のログで確認）: pose 10.0 Hz、obstacles・markers 約 1.7 Hz、時刻同期の往復 約 5 ms、オフセットのばらつき 1〜2 ms、`map_reset` も反映
@@ -302,7 +302,7 @@ mkdir -p ~/ros2_ws/src && ln -s ~/pixeldepth-rover/pi/ros2_ws/src/* ~/ros2_ws/sr
 ---
 
 ## 変更履歴
-- v0.10（2026-12-17）: Pi 側の進捗（屋外の RTK FIX を確認、`geo_mapper` の RTK の軌跡の記録を実装）。JSON の形式は変更なし
+- v0.10（2026-12-17）: Pi 側の進捗（屋外の RTK FIX を確認、`geo_mapper` の RTK の軌跡と、障害物・マーカーの地図を実装）。JSON の形式は変更なし
 - v0.9（2026-12-10）: Pi 側に自己位置推定 `rover_localization` を追加（7章、9章）。ENU の原点の決め方を変更（6.2）。JSON の形式は変更なし
 - v0.8（2026-12-10）: Pi 側の進捗（GNSS と NTRIP の launch ファイル `rover_gnss`）。JSON の形式は変更なし
 - v0.7（2026-12-05）: Android 側の進捗（既定の接続先を `192.168.50.1` に変更、Pi 連携の通信を Wi-Fi に固定）。JSON の形式は変更なし

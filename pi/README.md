@@ -9,14 +9,14 @@
 | 1. `phone_interfaces` | メッセージ定義 | 実装済み |
 | 1. `phone_bridge` | WebSocket サーバ（`ws://<Pi>:8765/phone`）、時刻同期、JSON → ROS 2 メッセージ | 実装済み。ダミーのスマホと、実機の Pixel 6a（研究室の Wi-Fi 経由）で確認済み |
 | 自己位置推定 `rover_localization` | 6.3 の変換の推定（スマホの VIO＋RTK＋コンパス 2 種類）、GNSS とコンパスのシリアル読み取り（sudo 不要） | 実装済み（2026-12-10）。単体テストと、実機の GNSS・コンパス＋ダミーのスマホで確認。**屋外の RTK FIX は確認済み（2026-12-17）**。**実機のスマホと、屋外でのコンパスの向きの確認（`mount_yaw_deg`）はまだ** |
-| 1. `geo_mapper` | 変換した障害物とマーカーの地図化、障害物のクラスタリング、地図の保存 | **RTK の軌跡の記録だけ実装済み**（2026-12-17、ブランチ `feature/geo-mapper`、main には未マージ）。モニターから記録の開始・停止、`~/maps/` に CSV・GeoJSON で保存。屋外で記録を確認。**障害物とマーカーはまだ** |
+| 1. `geo_mapper` | 変換した障害物とマーカーの地図化、障害物のクラスタリング、地図の保存 | **実装済み**（2026-12-17、ブランチ `feature/geo-mapper`、main には未マージ）。RTK の軌跡（屋外で確認）と、障害物・マーカーの変換・クラスタリング・保存（ダミーのスマホで確認）。モニターから記録の開始・停止、`~/maps/` に CSV・GeoJSON で保存。**実機のスマホではまだ** |
 | 2. ダミーのスマホ | `ros2 run phone_bridge dummy_phone` と自動テスト（8 件） | 済 |
 | 3. `ublox_dgnss`・`ntrip_client` の launch | `rover_gnss`（下の「GNSS と NTRIP」） | launch は作成済み。**受信機での動作確認はまだ**（ドライバの apt インストールと udev ルールが必要） |
 | 4. chrony と GNSS による時刻同期 | | 未着手 |
 | 5. Pi の Wi-Fi アクセスポイント化（**192.168.50.1**） | `network/wifi_ap.sh`（下の「Wi-Fi アクセスポイント」） | 準備済み。**まだ切り替えていない**（研究室の Wi-Fi 以外の経路がないため） |
 
 - 実機のスマホとの接続（2026-12-05、Pi のログより）: pose 10.0 Hz、obstacles・markers 約 1.7 Hz、時刻同期の往復 約 5 ms、オフセットのばらつき 1〜2 ms（再接続直後の数秒は 20 ms 程度）、`map_reset` も反映
-- `antenna_to_camera`（6.4）は `phone_bridge` のパラメータとして宣言してあるだけで、使うのは `geo_mapper` の障害物・マーカーの変換（未実装）です
+- `antenna_to_camera`（6.4）は `localizer` のパラメータ（今は 0）。障害物・マーカーの位置の精度に直接効くので、実機のスマホで試す前に巻尺で測る
 - 屋外の RTK（2026-12-17、鳥取大の TTRU-RTCM3、`f9p_gnss`）: アンテナだけを外に置くと、補正データを流して約 1 分で RTK FIX（水平精度 1〜2 cm、衛星 13〜15 機）。ローバーに載せて**手で押して動かすと FIX が外れて** Float や single になり、止まって人が離れると FIX に戻った。人の体が近いと電波がさえぎられるため。走行テストはラジコンで操作するか、人が 2〜3 m 以上離れて行う
 - Float のときの表示の精度は楽観的: 2026-12-17 の記録では、表示 0.2 m 前後の Float から FIX に戻ったとき、位置が 1.0 m、高さが 1.1 m 跳んだ。精度が要る用途では FIX の点だけを使う
 
@@ -106,7 +106,7 @@ ros2 launch rover_localization localization.launch.py gnss:=false   # GNSS は r
 
 ### GPS マッピング（`geo_mapper`）
 
-RTK の走行軌跡を記録して、地図ファイルにします（仕様書 7 章の `geo_mapper`。今は軌跡だけ。スマホの障害物・ArUco マーカーは後で同じフォルダに足す予定）。`localization.launch.py` で一緒に起動します（止めるときは `mapper:=false`）。
+RTK の走行軌跡と、スマホが見つけた障害物・ArUco マーカーを、緯度経度の地図ファイルにします（仕様書 7 章の `geo_mapper`）。障害物とマーカーはスマホ併用モード（`mode:=phone`）のときだけ記録されます。`localization.launch.py` で一緒に起動します（止めるときは `mapper:=false`）。
 
 - **使い方:** モニター（`http://<Pi の IP>:8080/`）のいちばん上の「GPS マッピング」で **● 記録開始** → 走る → **■ 停止して保存**。記録中は、軌跡が RTK の状態で色分けされて描かれます（緑 FIX、橙 Float、赤 それ以外）。もう一度「記録開始」を押すと、今の記録を保存して新しいフォルダで始めます。launch を Ctrl-C で止めたときも保存します
 - **位置の出どころ:** `/gnss/status`（受信機の測位結果そのもの、アンテナの位置、1 Hz）。コンパスを使わないので、コンパスが乱れていても記録できます
@@ -120,10 +120,19 @@ RTK の走行軌跡を記録して、地図ファイルにします（仕様書 
 | `info.json` | 開始時刻、記録時間、距離、点の数（FIX / Float / それ以外）、除外した数、原点、設定 |
 
 GeoJSON と info.json は 5 秒ごとに書き直し、CSV と一緒に SD カードへ確実に書き込みます（`fsync`。電源が急に切れても、それまでの分は残る）。
+**障害物と ArUco マーカー**（`/phone/obstacles`、`/phone/markers` → `localizer` の tf `enu` → `phone_map` で ENU と緯度経度に変換）
+- 使うのは、変換が信用できるときだけ: `localization/status` の `map_epoch` がスマホのデータと同じ、`state` が `ok` か `vio_only`、方位の不確かさ ≤ `max_theta_sigma_deg`（15°）、位置の不確かさ ≤ `max_position_sigma_m`（1.0 m）。使わなかったスナップショットは理由ごとに数えて、モニターと `info.json` に出す。**GPS が単独測位（精度数 m）のときは、障害物もマーカーも記録されない**
+- 障害物: スマホ側の ID は毎回振り直されるので位置でまとめる。`obstacle_radius_m`（0.5 m）以内なら同じ障害物、`obstacle_min_observations`（3 回）見えたら確定。1 回のスナップショットでは、1 つの障害物に 1 つの観測だけ（近いものから）
+- マーカー: ArUco の ID ごとにまとめる
+- 位置は、観測ごとの不確かさ（カメラの位置の不確かさ＋距離 × 方位の不確かさ）の逆数の 2 乗で重み付けした平均
+- 保存: 軌跡と同じフォルダに `obstacles.geojson`（確定した障害物、大きさ・観測回数つき）、`markers.geojson`（ID つき）、`observations.csv`（変換した観測をすべて）。`info.json` の `objects` に件数と、使わなかった理由
+- モニターの地図に ■（障害物）と ◆（マーカー、ID つき）で描く
+- 確認（2026-12-17、ダミーのスマホを止めた状態で送信）: カメラから見た障害物とマーカーの位置が、期待値（東 2.5・北 1.0 m、東 3.1・北 0.5 m）と約 0.16 m 以内で一致（差は同じ向きで、GPS の単独測位のふらつき）。実機のスマホではまだ
+
 - サービスでも操作できます: `ros2 service call /map/start std_srvs/srv/Trigger`、`/map/stop`。状態は `/map/status`（`std_msgs/String` の JSON、latched）
 - 緯度経度の分解能は NAV-PVT の 1e-7°（約 1 cm）
 
-テスト: `cd src/rover_localization && python3 -m pytest test`（ROS なしで動く 35 件）
+テスト: `cd src/rover_localization && python3 -m pytest test`（ROS なしで動く 46 件）
 
 ## GNSS と NTRIP（仕様書 9 章 項目 3）
 

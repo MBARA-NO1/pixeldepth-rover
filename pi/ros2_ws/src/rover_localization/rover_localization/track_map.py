@@ -11,6 +11,7 @@ import datetime
 import json
 import math
 import os
+import time
 
 from .geo import EnuFrame
 
@@ -47,6 +48,7 @@ class TrackRecorder:
         self.dir = None
         self.recording = False
         self._csv = None
+        self.extra_info = None   # callable -> dict merged into summary() (obstacles, markers)
         self._reset()
 
     def _reset(self):
@@ -57,6 +59,12 @@ class TrackRecorder:
         self.counts = {q: 0 for q in QUALITIES}
         self.skipped = 0         # samples dropped for h_acc > max_hacc_m (or no position)
         self.started = self.stopped = None
+
+    def ensure_frame(self, lat, lon, h):
+        """Map origin from something other than a track point (objects seen before any)."""
+        if self.frame is None:
+            self.frame = EnuFrame(lat, lon, h)
+        return self.frame
 
     # --- recording ---
     def start(self, t_unix):
@@ -161,8 +169,13 @@ class TrackRecorder:
 
     def summary(self):
         n = len(self.points)
-        end = self.stopped or (self.points[-1][0] if self.points else self.started)
-        return {
+        if self.stopped is not None:
+            end = self.stopped
+        elif self.recording:
+            end = max(time.time(), self.points[-1][0] if self.points else 0.0)
+        else:
+            end = self.points[-1][0] if self.points else self.started
+        out = {
             'recording': self.recording, 'dir': self.dir,
             'start': None if self.started is None else
             datetime.datetime.fromtimestamp(self.started).isoformat(timespec='seconds'),
@@ -176,6 +189,9 @@ class TrackRecorder:
             'settings': {'min_step_m': self.min_step_m, 'max_hacc_m': self.max_hacc_m,
                          'gap_s': self.gap_s},
         }
+        if self.extra_info is not None:
+            out.update(self.extra_info())
+        return out
 
     def save(self):
         """Rewrite GeoJSON and info.json, and push the CSV to the disk (SD card)."""

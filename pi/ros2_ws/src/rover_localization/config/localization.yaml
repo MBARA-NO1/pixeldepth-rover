@@ -56,6 +56,12 @@ geo_mapper:                 # GNSS track map: start/stop from the monitor page
     max_hacc_m: 1.0           # solutions less accurate than this are not recorded
     gap_s: 3.0                # no GNSS for longer than this -> the line is broken there
     save_period_s: 5.0        # rewrite GeoJSON / info.json and sync to the SD card
+    # phone obstacles and ArUco markers (mode:=phone): converted with the localizer's tf
+    obstacle_radius_m: 0.5          # an observation this close to a known obstacle is the same one
+    obstacle_min_observations: 3    # snapshots needed before an obstacle is confirmed (saved)
+    max_theta_sigma_deg: 15.0       # skip phone snapshots while the heading is less certain
+    max_position_sigma_m: 1.0       # ... or the position
+    tf_max_age_s: 1.0               # latest enu -> phone_map may be this far from the observation
 
 monitor:                    # web page with the live values: http://<Pi>:8080/
   ros__parameters:
