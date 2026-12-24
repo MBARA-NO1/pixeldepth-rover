@@ -134,7 +134,7 @@ def test_float_gnss_not_used_for_trajectory():
     assert math.isnan(sol.theta_trajectory)
     assert sol.heading_source == 'phone_compass'
     assert sol.state == 'ok'
-    assert sol.position_sigma == pytest.approx(1.5)
+    assert 1.5 <= sol.position_sigma < 1.7      # hacc + travel since the last fix
 
 
 def test_vio_only_keeps_position():
@@ -176,3 +176,140 @@ def test_phone_lost():
     drive(al, 4, hacc=1.5, compass=('witmotion', 0.0, 3.0), speed=0.0)
     assert al.solve(4.0).state == 'ok'
     assert al.solve(10.0).state == 'waiting_phone'
+
+
+def test_display_transform_prefers_gnss_heading():
+    # compass 12 deg off: the phone's map gets the RTK-track heading, not the blend
+    al = Aligner(params())
+    drive(al, 60, compass=('phone_compass', 12.0, 10.0))
+    theta, sigma, t_e, t_n, from_gnss = al.display_transform()
+    assert from_gnss and theta == al.solution.theta_trajectory
+    assert wrap180(theta - THETA) == pytest.approx(0.0, abs=0.5) and sigma < 2.0
+    _t, r, f, z, yaw = al.vio.latest()
+    de, dn = rotate(theta, r, f)           # the camera itself does not move
+    e, n, _u, _h = al.to_world(r, f, z, yaw)
+    assert (de + t_e, dn + t_n) == pytest.approx((e, n), abs=1e-9)
+
+
+def test_display_transform_provisional_and_missing():
+    al = Aligner(params())
+    assert al.display_transform() is None
+    drive(al, 20, compass=('phone_compass', 0.0, 10.0), path='still')
+    theta, _sigma, _e, _n, from_gnss = al.display_transform()
+    assert not from_gnss and theta == al.solution.theta
+
+
+def wander(al, seconds, fixed, t0=0.0, speed=0.0, hacc=0.05, rate=0.07):
+    """GNSS wandering east at `rate` m/s while the VIO drives forward at `speed`."""
+    for k in range(int(seconds * 10)):
+        t = t0 + k / 10.0
+        f = speed * (t - t0)
+        al.add_vio(t, 0.0, f, 0.4, 0.0)
+        al.add_compass('witmotion', t, 0.0, 5.0)
+        if k % 10 == 0:
+            al.add_gnss(t, rate * (t - t0), f, 0.0, hacc, fixed=fixed)
+        if k % 5 == 0:
+            al.solve(t)
+    return al.solve(t0 + seconds)
+
+
+def test_float_wander_does_not_move_a_standing_camera():
+    al = Aligner()
+    sol = wander(al, 60, fixed=False)      # 4 m of wander with a claimed 5 cm
+    assert math.hypot(sol.t_e, sol.t_n) < 0.05
+    assert sol.state == 'ok' and sol.position_sigma >= 1.5
+
+
+def test_fix_corrects_at_once_after_float():
+    al = Aligner()
+    wander(al, 20, fixed=False)
+    for k in range(3):
+        al.add_vio(21.0 + k, 0.0, 0.0, 0.4, 0.0)
+        al.add_compass('witmotion', 21.0 + k, 0.0, 5.0)
+        al.add_gnss(21.0 + k, 3.0, -2.0, 0.0, 0.02, fixed=True)
+        sol = al.solve(21.0 + k)
+    assert (sol.t_e, sol.t_n) == pytest.approx((3.0, -2.0), abs=0.01)
+    assert sol.position_sigma < 0.05
+
+
+def test_float_gives_no_trajectory_heading_but_position_follows_vio():
+    al = Aligner()
+    sol = wander(al, 30, fixed=False, speed=0.5)
+    assert math.isnan(sol.theta_trajectory)
+    e, n, _u, _h = al.to_world(0.0, 15.0, 0.4, 0.0)
+    assert n == pytest.approx(15.0, abs=0.1) and abs(e) < 1.5   # GNSS: 2.1
+
+
+def test_missed_movement_restarts_from_gnss():
+    al = Aligner()
+    wander(al, 10, fixed=False, rate=0.0)
+    for k in range(400):
+        t = 10.0 + k / 10.0
+        al.add_vio(t, 0.0, 0.0, 0.4, 0.0)
+        al.add_compass('witmotion', t, 0.0, 5.0)
+        if k % 10 == 0:
+            al.add_gnss(t, 25.0, 0.0, 0.0, 2.0, fixed=False)
+            sol = al.solve(t)
+    assert sol.t_e == pytest.approx(25.0, abs=0.1)
+
+
+def test_compass_waits_for_the_vio_of_its_time():
+    # turning at 40 deg/s; the VIO arrives 0.15 s after the compass reading of the same time
+    al = Aligner()
+    for k in range(60):
+        t = k / 10.0
+        al.add_compass('witmotion', t, 30.0 + 40.0 * t, 5.0)
+        if k >= 2:
+            tv = t - 0.15
+            al.add_vio(tv, 0.0, 0.0, 0.4, 40.0 * tv)
+        if k % 5 == 0:
+            al.solve(t)
+    sol = al.solve(5.9)
+    assert sol.theta_by_source['witmotion'] == pytest.approx(30.0, abs=0.3)
+
+
+def travel(al, seconds, vio_dir, yaw, theta=THETA, speed=0.5, t0=0.0, noise=0.05, vio_scale=1.0):
+    """Straight travel along vio_dir (deg, in phone_map) with the phone facing yaw; float GNSS."""
+    rng = random.Random(4)
+    a, b = math.radians(vio_dir), math.radians(theta + vio_dir)
+    for k in range(int(seconds * 10)):
+        t = t0 + k / 10.0
+        d = vio_scale * speed * (t - t0)
+        al.add_vio(t, d * math.sin(a), d * math.cos(a), 0.4, yaw)
+        al.add_compass('witmotion', t, theta + yaw + 115.0, 20.0)      # mounted the wrong way
+        if k % 10 == 0:
+            ve = speed * math.sin(b) + rng.gauss(0, noise)
+            vn = speed * math.cos(b) + rng.gauss(0, noise)
+            al.add_course(t, math.hypot(ve, vn), math.degrees(math.atan2(ve, vn)))
+            al.add_gnss(t, 0.0, 0.0, 0.0, 2.0, fixed=False)
+        if k % 5 == 0:
+            al.solve(t)
+    return al.solve(t0 + seconds)
+
+
+@pytest.mark.parametrize('vio_dir,yaw', [(0.0, 0.0), (90.0, 0.0), (180.0, 0.0), (-40.0, 70.0)])
+def test_course_gives_heading_without_fix(vio_dir, yaw):
+    # forward, sideways, reversing, phone turned away from the travel
+    al = Aligner()
+    sol = travel(al, 8, vio_dir, yaw)
+    assert sol.heading_source == 'course' and math.isnan(sol.theta_trajectory)
+    assert wrap180(sol.theta - THETA) == pytest.approx(0.0, abs=5.0)
+    theta, _s, _e, _n, from_gnss = al.display_transform()
+    assert from_gnss and theta == sol.theta_course
+
+
+def test_course_not_used_when_vio_and_gnss_disagree_or_still():
+    assert travel(Aligner(), 8, 0.0, 0.0, vio_scale=0.0).heading_source == 'witmotion'
+    assert travel(Aligner(), 8, 0.0, 0.0, speed=0.05, noise=0.02).heading_source == 'witmotion'
+
+
+def test_two_metres_with_fix_are_enough_and_do_not_replace_a_better_track():
+    al = Aligner(params())
+    drive(al, 6, hacc=0.014, gnss_noise=0.01)
+    assert abs(wrap180(al.solution.theta_trajectory - THETA)) < 2.0
+    al = Aligner(params(traj_window_s=20))
+    drive(al, 40, hacc=0.014, gnss_noise=0.005)
+    good = al.solution.theta_trajectory_sigma
+    for k in range(400):    # stop until the long track has left the window
+        al.add_vio(40.1 + k / 10.0, *al.vio.latest()[1:])
+    assert al.solve(80.0).theta_trajectory_sigma < good + 1.0

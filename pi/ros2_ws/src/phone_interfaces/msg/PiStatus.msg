@@ -1,5 +1,5 @@
-# Input to phone_bridge: what to show on the phone as pi_status (4.7).
-# Publish it on /pi/status (for example from geo_mapper); phone_bridge forwards the latest one at 1 Hz.
+# What to show on the phone (pi_status, 4.7). Publish it on /pi/status at about 1 Hz (for example
+# from geo_mapper); the phone subscribes to it directly and treats it as stale after 3 s.
 string rtk                 # "none" / "single" / "float" / "fixed"
 float64 h_acc_m            # NaN = null
 int32 sats                 # -1 = null

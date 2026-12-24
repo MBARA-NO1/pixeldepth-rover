@@ -2,9 +2,16 @@
 
 Python standard library only (http.server). The page polls /data.json twice a second.
 Values older than 3 s are shown greyed out as stale.
+
+Publishes pi/monitor_url (std_msgs/String, latched): one URL per IPv4 address of the Pi and line,
+so that the phone app can open the page without typing an address.
 """
+import csv
+import io
 import json
 import math
+import os
+import subprocess
 import threading
 import time
 from collections import deque
@@ -15,7 +22,10 @@ from geometry_msgs.msg import PoseStamped
 from rclpy.node import Node
 from rover_interfaces.msg import (CompassReading, GnssCompassStatus, GnssStatus,
                                   LocalizationStatus)
+from rclpy.qos import DurabilityPolicy, QoSProfile
 from sensor_msgs.msg import NavSatFix
+from std_msgs.msg import String
+from std_srvs.srv import Trigger
 
 from .core import circular_mean, wrap180
 
@@ -40,6 +50,17 @@ def clean(v):
     return v
 
 
+def ipv4_addresses():
+    """IPv4 addresses of this machine, without loopback."""
+    try:
+        out = subprocess.run(['ip', '-j', '-4', 'addr', 'show', 'up'], capture_output=True,
+                             timeout=3, check=True).stdout
+        return [a['local'] for i in json.loads(out) for a in i.get('addr_info', [])
+                if not a['local'].startswith('127.')]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+        return []
+
+
 class MonitorNode(Node):
     def __init__(self):
         super().__init__('monitor')
@@ -57,6 +78,13 @@ class MonitorNode(Node):
             self.create_subscription(typ, topic, lambda m, k=key: self._store(k, m), 10)
         self.create_subscription(NavSatFix, 'localization/fix', self._on_fix, 10)
         self.create_subscription(PoseStamped, 'localization/pose', self._on_pose, 10)
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.create_subscription(String, 'map/status', self._on_map_status, latched)
+        self._pub_url = self.create_publisher(String, 'pi/monitor_url', latched)
+        self._urls = None
+        self.create_timer(10.0, self._publish_url)      # the address can change with the Wi-Fi
+        self._map_cli = {k: self.create_client(Trigger, f'map/{k}') for k in ('start', 'stop')}
+        self._map_track = {'path': None, 'offset': 0, 'rows': []}   # cached track.csv
 
         node = self
 
@@ -72,6 +100,8 @@ class MonitorNode(Node):
                         result = {'error': 'ref (degrees) is required'}
                 elif url.path == '/clear':
                     result = node.clear_marks()
+                elif url.path in ('/map/start', '/map/stop'):
+                    result = node.map_command(url.path[5:])
                 else:
                     self.send_error(404)
                     return
@@ -85,6 +115,15 @@ class MonitorNode(Node):
             def do_GET(self):
                 if self.path.startswith('/data.json'):
                     body = json.dumps(node.snapshot()).encode()
+                    ctype = 'application/json'
+                elif self.path.startswith('/map.json'):
+                    from urllib.parse import parse_qs, urlparse
+                    q = parse_qs(urlparse(self.path).query)
+                    try:
+                        start = int(q.get('from', ['0'])[0])
+                    except ValueError:
+                        start = 0
+                    body = json.dumps(node.map_track(start)).encode()
                     ctype = 'application/json'
                 elif self.path in ('/', '/index.html'):
                     init = json.dumps(node.snapshot()).replace('</', '<\\/')
@@ -106,6 +145,13 @@ class MonitorNode(Node):
         self._server = ThreadingHTTPServer(('0.0.0.0', self._port), Handler)
         threading.Thread(target=self._server.serve_forever, daemon=True).start()
         self.get_logger().info(f'monitor on http://0.0.0.0:{self._port}/')
+        self._publish_url()
+
+    def _publish_url(self):
+        urls = '\n'.join(f'http://{a}:{self._port}/' for a in ipv4_addresses())
+        if urls and urls != self._urls:
+            self._urls = urls
+            self._pub_url.publish(String(data=urls))
 
     def _store(self, key, msg):
         with self._lock:
@@ -130,6 +176,56 @@ class MonitorNode(Node):
                 self._last_track_t = now
                 self._track.append((round(p.x, 3), round(p.y, 3)))
                 del self._track[:-600]
+
+    def _on_map_status(self, msg):
+        try:
+            st = json.loads(msg.data)
+        except ValueError:
+            return
+        with self._lock:
+            self._data['map'] = (st, time.time())
+
+    def map_command(self, cmd):
+        """Calls geo_mapper's map/start or map/stop from the HTTP thread (rclpy spins in main)."""
+        cli = self._map_cli[cmd]
+        if not cli.service_is_ready():
+            return {'error': 'geo_mapper が動いていません'}
+        done = threading.Event()
+        fut = cli.call_async(Trigger.Request())
+        fut.add_done_callback(lambda _: done.set())
+        if not done.wait(5.0):
+            return {'error': 'geo_mapper から応答がありません'}
+        r = fut.result()
+        return {'ok': r.success, 'message': r.message} if r.success else {'error': r.message}
+
+    def map_track(self, start):
+        """Points of the current/last recording from index `start`: [[e, n, quality, t, new_segment], ...].
+        Reads only what was appended to track.csv since the last request."""
+        with self._lock:
+            st = self._data.get('map', ({}, 0))[0]
+            path = os.path.join(st['dir'], 'track.csv') if st.get('dir') else None
+            c = self._map_track
+            if path != c['path']:
+                c.update(path=path, offset=0, rows=[])
+            if path and os.path.exists(path):
+                with open(path, 'rb') as f:
+                    f.seek(c['offset'])
+                    chunk = f.read()
+                end = chunk.rfind(b'\n') + 1          # only complete lines
+                if end:
+                    c['offset'] += end
+                    for r in csv.reader(io.StringIO(chunk[:end].decode('utf-8'))):
+                        if not r or r[0] == 'time_iso':
+                            continue
+                        try:
+                            q = r[9] if r[9] in ('fixed', 'float') else 'other'
+                            brk = len(r) > 17 and r[17] == '1'
+                            c['rows'].append([float(r[6]), float(r[7]), q, float(r[1]), brk])
+                        except (IndexError, ValueError):
+                            pass
+            start = max(0, min(start, len(c['rows'])))
+            return {'dir': st.get('dir'), 'total': len(c['rows']), 'from': start,
+                    'points': c['rows'][start:]}
 
     def mark(self, ref):
         """Heading check: the sensor X arrow points to `ref` (deg from true north) now."""
@@ -206,6 +302,14 @@ button{font:inherit;padding:6px 12px;border-radius:8px;border:1px solid var(--li
 </style></head><body>
 <header><h1>Rover monitor</h1><span id="conn">接続中…</span></header>
 <main>
+<section class="card" id="c-map" style="grid-column:1/-1"><h2>GPS マッピング（軌跡・障害物・マーカー）<span class="age" id="a-map"></span></h2>
+ <div class="row" style="flex-wrap:wrap;gap:8px"><span class="badge" id="m-state">-</span>
+  <button id="m-start" onclick="mapCmd('start')">● 記録開始</button><button id="m-stop" onclick="mapCmd('stop')">■ 停止して保存</button>
+  <span style="font-size:13px;color:var(--mute);margin-left:auto">線の色: <b style="color:#1a7f4b">FIX</b> / <b style="color:#e0a030">Float</b> / <b style="color:#c0392b">それ以外</b>　● 今の位置　■ 障害物　<b style="color:#8e44ad">◆</b> ArUco</span></div>
+ <div id="m-msg" style="font-size:13px;color:var(--bad)"></div>
+ <div style="display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))">
+  <canvas id="map" width="1000" height="620" style="grid-column:span 2;border:1px solid var(--line);border-radius:8px"></canvas>
+  <table id="t-map"></table></div></section>
 <section class="card" id="c-loc"><h2>自己位置（GPS＋コンパス）<span class="age" id="a-gc"></span></h2>
  <div class="row"><span class="badge" id="gc-state">-</span><span id="gc-src" style="color:var(--mute)"></span></div>
  <div class="row"><canvas id="dial" width="220" height="220" style="max-width:170px"></canvas>
@@ -255,11 +359,54 @@ function track(pts,cur){const cv=$('track'),x=cv.getContext('2d'),W=cv.width,H=c
  x.fillStyle=cs.getPropertyValue('--mute');x.fillText('N ↑',W-60,32)}
 async function tick(){let d;try{const r=await fetch('data.json',{cache:'no-store'});d=await r.json();$('conn').textContent='更新 '+new Date().toLocaleTimeString()}
  catch(e){$('conn').textContent='Pi に接続できません';return}
- render(d)}
+ await pollMap();render(d)}
 async function mark(ref){if(!Number.isFinite(ref)){$('markmsg').textContent='角度を入れてください';return}
  const r=await (await fetch('mark?ref='+ref,{method:'POST'})).json();$('markmsg').textContent=r.error||''}
 async function clearMarks(){await fetch('clear',{method:'POST'})}
+let mapPts=[],mapDir=null,mapBusy=false;
+async function pollMap(){if(mapBusy)return;mapBusy=true;
+ try{const from=mapPts.length,r=await (await fetch('map.json?from='+from,{cache:'no-store'})).json();
+  if(r.dir!==mapDir||r.from!==from){mapDir=r.dir;mapPts=r.from===0?r.points:[]}else mapPts=mapPts.concat(r.points)}catch(e){}
+ mapBusy=false}
+async function mapCmd(c){if(c==='stop'&&!confirm('記録を停止して保存しますか？'))return;$('m-msg').textContent='';
+ try{const r=await (await fetch('map/'+c,{method:'POST'})).json();$('m-msg').textContent=r.error||''}catch(e){$('m-msg').textContent='Pi に接続できません'}}
+function drawMap(pts,cur,obs,mks){obs=obs||[];mks=mks||[];const cv=$('map'),x=cv.getContext('2d'),W=cv.width,H=cv.height,cs=getComputedStyle(document.body);x.clearRect(0,0,W,H);
+ const all=pts.map(p=>[p[0],p[1]]);if(cur)all.push(cur);obs.forEach(o=>all.push([o[0],o[1]]));mks.forEach(m=>all.push([m[1],m[2]]));
+ if(!all.length){x.fillStyle=cs.getPropertyValue('--mute');x.font='26px system-ui';x.fillText('「記録開始」を押すと、ここに軌跡が描かれます',24,44);return}
+ const xs=all.map(p=>p[0]),ys=all.map(p=>p[1]);const cx=(Math.min(...xs)+Math.max(...xs))/2,cy=(Math.min(...ys)+Math.max(...ys))/2;
+ const sx=Math.max(...xs)-Math.min(...xs),sy=Math.max(...ys)-Math.min(...ys);const s=Math.min(W/Math.max(sx*1.15,4),H/Math.max(sy*1.15,4));
+ const P=(e,n)=>[W/2+(e-cx)*s,H/2-(n-cy)*s];
+ const span=Math.min(W,H)/s;const step=[1,2,5].map(k=>k*Math.pow(10,Math.floor(Math.log10(span/4)))).filter(v=>v*s<=W/4).pop()||Math.pow(10,Math.floor(Math.log10(span/4)));
+ x.strokeStyle=cs.getPropertyValue('--line');x.lineWidth=1;x.beginPath();
+ for(let g=Math.ceil((cx-W/2/s)/step)*step;g<cx+W/2/s;g+=step){const [a]=P(g,0);x.moveTo(a,0);x.lineTo(a,H)}
+ for(let g=Math.ceil((cy-H/2/s)/step)*step;g<cy+H/2/s;g+=step){const [,b]=P(0,g);x.moveTo(0,b);x.lineTo(W,b)}x.stroke();
+ const col={fixed:'#1a7f4b',float:'#e0a030',other:'#c0392b'};x.lineWidth=5;x.lineCap='round';x.lineJoin='round';
+ for(let i=1;i<pts.length;i++){const p=pts[i],q=pts[i-1];if(p[4])continue;x.strokeStyle=col[p[2]];x.beginPath();x.moveTo(...P(q[0],q[1]));x.lineTo(...P(p[0],p[1]));x.stroke()}
+ if(pts.length===1){x.fillStyle=col[pts[0][2]];x.beginPath();x.arc(...P(pts[0][0],pts[0][1]),5,0,7);x.fill()}
+ if(pts.length){const [a,b]=P(pts[0][0],pts[0][1]);x.strokeStyle=cs.getPropertyValue('--ink');x.lineWidth=3;x.beginPath();x.arc(a,b,9,0,7);x.stroke();x.fillStyle=cs.getPropertyValue('--ink');x.font='22px system-ui';x.fillText('スタート',a+14,b-10)}
+ x.font='20px system-ui';
+ obs.forEach(o=>{const [a,b]=P(o[0],o[1]),r=Math.max(Math.max(o[2],o[3])*s/2,5);x.fillStyle=cs.getPropertyValue('--ink');x.globalAlpha=.75;x.fillRect(a-r,b-r,2*r,2*r);x.globalAlpha=1});
+ mks.forEach(m=>{const [a,b]=P(m[1],m[2]);x.fillStyle='#8e44ad';x.beginPath();x.moveTo(a,b-12);x.lineTo(a+12,b);x.lineTo(a,b+12);x.lineTo(a-12,b);x.closePath();x.fill();x.fillText('ID '+m[0],a+15,b+6)});
+ if(cur){const [a,b]=P(...cur);x.fillStyle=cs.getPropertyValue('--accent');x.strokeStyle='#fff';x.lineWidth=3;x.beginPath();x.arc(a,b,11,0,7);x.fill();x.stroke()}
+ x.strokeStyle=cs.getPropertyValue('--ink');x.fillStyle=cs.getPropertyValue('--ink');x.lineWidth=4;x.lineCap='butt';x.font='24px system-ui';
+ x.beginPath();x.moveTo(24,H-24);x.lineTo(24+step*s,H-24);x.stroke();x.fillText((step<1?step.toFixed(step<0.1?2:1):step)+' m',28,H-36);x.fillText('N ↑',W-66,36)}
+const REJ={no_datum:'原点なし',no_localizer:'localizer なし',map_epoch_mismatch:'地図の世代違い',heading_uncertain:'方位が不確か',position_uncertain:'位置が不確か',no_transform:'変換なし',localizer_waiting_phone:'スマホ待ち',localizer_waiting_gnss:'GPS 待ち',localizer_waiting_heading:'方位待ち'};
+function mapCur(g,o){if(!g||!o||g.lat_deg==null||g.age_s>3)return null;const R=6378137,r=Math.PI/180;
+ return [R*Math.cos(o.lat_deg*r)*(g.lon_deg-o.lon_deg)*r,R*(g.lat_deg-o.lat_deg)*r]}
+function renderMap(d){const m=d.map;age('map',m);const rec=!!(m&&m.recording);
+ $('m-state').textContent=!m?'geo_mapper なし':rec?'記録中':'停止中';$('m-state').className='badge'+(rec?' b-ok':m?'':' b-bad');
+ $('m-start').disabled=!m;$('m-stop').disabled=!rec;$('m-start').textContent=rec?'● 新しく記録し直す':'● 記録開始';
+ drawMap(mapPts,m?mapCur(d.gnss,m.origin):null,m&&m.map_obstacles,m&&m.map_markers);if(!m||!m.dir){rows('t-map',[['保存先','~/maps/（記録を始めると作られます）']]);return}
+ const c=m.counts||{},n=m.points||0,pc=v=>n?` (${(100*v/n).toFixed(0)}%)`:'';
+ const dur=m.duration_s==null?'-':`${Math.floor(m.duration_s/60)} 分 ${Math.round(m.duration_s%60)} 秒`;
+ rows('t-map',[['開始',(m.start||'-').replace('T',' ')],['記録時間',dur],['距離',f(m.length_m,1,' m')],['点の数',n],
+  ['FIX / Float / それ以外',`${c.fixed||0}${pc(c.fixed||0)} / ${c.float||0}${pc(c.float||0)} / ${c.other||0}${pc(c.other||0)}`,n&&m.fixed_ratio<0.5?'warn':''],
+  ['精度が悪く除外（> '+f(m.settings&&m.settings.max_hacc_m,1,' m')+'）',m.skipped||0],
+  ...(m.objects?[['障害物（確定 / 候補）',`${m.objects.obstacles_confirmed} / ${m.objects.obstacle_clusters}`],
+   ['ArUco マーカー',m.objects.markers.length?m.objects.markers.map(i=>'ID '+i).join(', '):'なし'],
+   ['使わなかったスマホのデータ',Object.entries(m.objects.rejected_snapshots||{}).map(([k,v])=>`${REJ[k]||k} ${v}`).join('、')||'なし']]:[]),['保存先',m.dir.replace(/^\/home\/[^/]+/,'~')]])}
 function render(d){
+ renderMap(d);
  const mk=d.marks||[];
  $('t-marks').innerHTML=mk.length?'<tr><td>向けた方角</td><td>コンパス → ずれ（ゆれ）</td></tr>'+mk.map(m=>`<tr><td>${f(m.ref,1,'°')}　<span style="font-size:12px">${m.time}</span></td><td>${f(m.measured,1,'°')} → <b>${m.error>0?'+':''}${f(m.error,1,'°')}</b>（±${f(m.spread,1)}）${Math.abs(m.field_ratio-1)>0.15?' <span class="warn">磁気の乱れ</span>':''}</td></tr>`).join(''):'';
  const sm=d.mark_summary;$('marksum').innerHTML=!sm?'':`平均のずれ <b>${sm.offset>0?'+':''}${f(sm.offset,1,'°')}</b>（${sm.n} 回、平均からの最大差 ${f(sm.max_residual,1,'°')}）`+

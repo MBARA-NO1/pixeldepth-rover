@@ -1,8 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  The Pi link uses plain ws:// on the rover's local network, and the Pi's address is set in the app
-  (it is not fixed yet), so cleartext cannot be limited to one host here. The app talks to no other
-  server. Narrow this to a <domain-config> once the Pi's address is settled.
+  Only for the Pi's monitor page (http://<Pi>:8080/), shown inside the app. The Pi's address is not
+  fixed, and an address range cannot be given here; MonitorOverlay loads nothing but that page.
 -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="true" />

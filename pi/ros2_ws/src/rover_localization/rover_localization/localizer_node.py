@@ -16,6 +16,7 @@ Publishes
   localization/status    rover_interfaces/LocalizationStatus  (2 Hz)
   localization/datum     sensor_msgs/NavSatFix      ENU origin, latched
   pi/status              phone_interfaces/PiStatus  shown on the phone (1 Hz)
+  phone/geo_transform    phone_interfaces/GeoTransform  places the phone's map in ENU (2 Hz)
   tf enu -> phone_map
 """
 import math
@@ -23,7 +24,7 @@ import time
 
 import rclpy
 from geometry_msgs.msg import PoseStamped, TransformStamped
-from phone_interfaces.msg import CompassHeading, MapEpoch, PiStatus
+from phone_interfaces.msg import CompassHeading, GeoTransform, MapEpoch, PiStatus
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rover_interfaces.msg import CompassReading, GnssStatus, LocalizationStatus
@@ -54,15 +55,17 @@ class LocalizerNode(Node):
             antenna_to_camera=tuple(p('antenna_to_camera', [0.0, 0.0, 0.0]).value),
             camera_yaw_on_body_deg=p('camera_yaw_on_body_deg', 0.0).value,
             traj_max_hacc_m=p('trajectory_max_hacc_m', 0.20).value,
-            traj_min_span_m=p('trajectory_min_span_m', 5.0).value,
+            traj_min_span_m=p('trajectory_min_span_m', 2.0).value,
+            course_min_speed_mps=p('course_min_speed_mps', 0.3).value,
             traj_window_s=p('trajectory_window_s', 120.0).value,
             pos_max_hacc_m=p('position_max_hacc_m', 10.0).value,
-            pos_tau_s=p('position_tau_s', 10.0).value,
+            unfixed_min_sigma_m=p('unfixed_min_sigma_m', 1.5).value,
             compass_tau_s=p('compass_tau_s', 10.0).value,
         )
         self._use_witmotion = p('use_witmotion', True).value
         self._use_phone = p('use_phone_compass', True).value
         self._wit_sigma = p('witmotion_sigma_deg', 5.0).value
+        self._wit_disturbed_sigma = p('witmotion_disturbed_sigma_deg', 20.0).value
         self._phone_min_sigma = p('phone_compass_min_sigma_deg', 10.0).value
         self._phone_min_status = p('phone_compass_min_status', 2).value
         self._decl = p('declination_deg', -8.4).value
@@ -75,6 +78,7 @@ class LocalizerNode(Node):
         self._epoch = None
         self._aligner = Aligner(self._params)
         self._gnss_status = None
+        self._held_fix = None      # waits for the gnss/status of the same epoch (RTK state)
         self._last_log = 0.0
         self._last_pi_status = 0.0
 
@@ -84,6 +88,7 @@ class LocalizerNode(Node):
         self._pub_status = self.create_publisher(LocalizationStatus, 'localization/status', 10)
         self._pub_datum = self.create_publisher(NavSatFix, 'localization/datum', latched)
         self._pub_pi = self.create_publisher(PiStatus, 'pi/status', 10)
+        self._pub_geo = self.create_publisher(GeoTransform, 'phone/geo_transform', 10)
         self._tf = TransformBroadcaster(self)
         if self._frame is not None:
             self._publish_datum()
@@ -167,11 +172,14 @@ class LocalizerNode(Node):
                                   max(acc, self._phone_min_sigma), msg.vio_yaw_deg)
 
     def _on_witmotion(self, msg):
-        if not self._use_witmotion or msg.disturbed or not math.isfinite(msg.true_heading_deg):
+        if not self._use_witmotion or not math.isfinite(msg.true_heading_deg):
+            return
+        sigma = self._wit_disturbed_sigma if msg.disturbed else self._wit_sigma
+        if sigma <= 0:      # disturbed readings switched off
             return
         camera_heading = msg.true_heading_deg + self._params.camera_yaw_on_body_deg
         self._aligner.add_compass('witmotion', stamp_s(msg.header.stamp), camera_heading,
-                                  self._wit_sigma)
+                                  sigma)
 
     def _on_fix(self, msg):
         if msg.status.status < NavSatStatus.STATUS_FIX or not math.isfinite(msg.latitude):
@@ -187,10 +195,25 @@ class LocalizerNode(Node):
         else:
             hacc = self._fallback_hacc
         e, n, u = self._frame.to_enu(msg.latitude, msg.longitude, msg.altitude)
-        self._aligner.add_gnss(stamp_s(msg.header.stamp), e, n, u, hacc)
+        fix = (stamp_s(msg.header.stamp), e, n, u, hacc)
+        gs = self._gnss_status
+        if self._held_fix is not None:
+            # its status never came. A driver without gnss/status: hacc is all there is
+            self._aligner.add_gnss(*self._held_fix, fixed=gs is None)
+            self._held_fix = None
+        if gs is not None and stamp_s(gs[0].header.stamp) == fix[0]:
+            self._aligner.add_gnss(*fix, fixed=gs[0].rtk == 'fixed')
+        else:
+            self._held_fix = fix
 
     def _on_gnss_status(self, msg):
         self._gnss_status = (msg, time.monotonic())
+        if msg.rtk != 'none':
+            self._aligner.add_course(stamp_s(msg.header.stamp), msg.ground_speed_mps,
+                                     msg.heading_motion_deg)
+        if self._held_fix is not None and self._held_fix[0] == stamp_s(msg.header.stamp):
+            self._aligner.add_gnss(*self._held_fix, fixed=msg.rtk == 'fixed')
+            self._held_fix = None
 
     def _publish_datum(self):
         d = NavSatFix()
@@ -199,6 +222,26 @@ class LocalizerNode(Node):
         d.latitude, d.longitude, d.altitude = (
             self._frame.lat_deg, self._frame.lon_deg, self._frame.h_m)
         self._pub_datum.publish(d)
+
+    def _publish_geo(self, st, sol):
+        g = GeoTransform(header=st.header, map_epoch=st.map_epoch, rtk=st.rtk,
+                         theta_deg=math.nan, theta_sigma_deg=math.nan,
+                         east_m=math.nan, north_m=math.nan,
+                         position_sigma_m=math.nan, gnss_age_s=math.nan,
+                         datum_lat_deg=math.nan, datum_lon_deg=math.nan,
+                         camera_lat_deg=math.nan, camera_lon_deg=math.nan)
+        d = self._aligner.display_transform()
+        if d is not None and self._frame is not None:
+            g.valid = True
+            g.theta_deg, g.theta_sigma_deg, g.east_m, g.north_m, g.heading_from_gnss = d
+            g.heading_source = (sol.heading_source if not g.heading_from_gnss else
+                                'trajectory' if math.isfinite(sol.theta_trajectory) else 'course')
+            g.position_sigma_m, g.gnss_age_s = sol.position_sigma, sol.gnss_age
+            g.datum_lat_deg, g.datum_lon_deg = self._frame.lat_deg, self._frame.lon_deg
+            _t, r, f, z, yaw = self._aligner.vio.latest()
+            e, n, u, _h = self._aligner.to_world(r, f, z, yaw)
+            g.camera_lat_deg, g.camera_lon_deg, _ = self._frame.to_lla(e, n, u)
+        self._pub_geo.publish(g)
 
     # ---- periodic ----
     def _on_timer(self):
@@ -221,6 +264,7 @@ class LocalizerNode(Node):
         st.position_sigma_m, st.gnss_age_s = sol.position_sigma, sol.gnss_age
         st.rtk = gs.rtk if gs else 'none'
         self._pub_status.publish(st)
+        self._publish_geo(st, sol)
 
         if now - self._last_pi_status >= 1.0:
             self._last_pi_status = now

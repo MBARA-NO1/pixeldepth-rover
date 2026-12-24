@@ -1,10 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.CAMERA" />
-    <!-- WebSocket link to the Raspberry Pi on the local network (PHONE_PI_INTERFACE.md). -->
+    <!-- ROS 2 (jros2 / Fast-DDS, UDP) link to the Raspberry Pi on the local network (PHONE_PI_INTERFACE.md). -->
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- To send that link over Wi-Fi even when the Pi's access point has no internet (mobile data stays default). -->
+    <!-- To use the Wi-Fi even when the Pi's access point has no internet (mobile data stays default). -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- DDS discovery uses UDP multicast, which Android drops on Wi-Fi unless a multicast lock is held. -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- Low-latency Wi-Fi lock while the Pi link is on. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Optional GPS/compass environment log (toggle). Foreground only; no background location. -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />

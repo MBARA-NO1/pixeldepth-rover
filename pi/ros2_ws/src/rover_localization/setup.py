@@ -29,6 +29,7 @@ setup(
             'localizer = rover_localization.localizer_node:main',
             'gnss_compass_localizer = rover_localization.gnss_compass_node:main',
             'monitor = rover_localization.monitor_node:main',
+            'geo_mapper = rover_localization.geo_mapper_node:main',
         ],
     },
 )

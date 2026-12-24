@@ -17,6 +17,7 @@ import time
 
 import rclpy
 import serial
+from rclpy.duration import Duration
 from rclpy.node import Node
 from rover_interfaces.msg import CompassReading
 
@@ -29,6 +30,7 @@ class WitMotionCompassNode(Node):
         p = self.declare_parameter
         port = p('port', '/dev/ttyUSB0').value
         baud = p('baud', 9600).value
+        self._latency = Duration(seconds=p('latency_s', 0.05).value)
         self._frame_id = p('frame_id', 'compass').value
         cal_file = os.path.expanduser(
             p('calibration_file', '~/compass_calib/mag_calib_20261210.json').value)
@@ -59,7 +61,7 @@ class WitMotionCompassNode(Node):
         roll, pitch, _yaw = self._angles
         mag_hdg, norm, dip = witmotion.heading(self._cal.apply(raw), roll, pitch)
         msg = CompassReading()
-        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.stamp = (self.get_clock().now() - self._latency).to_msg()
         msg.header.frame_id = self._frame_id
         msg.magnetic_heading_deg = mag_hdg
         msg.declination_deg = self._decl

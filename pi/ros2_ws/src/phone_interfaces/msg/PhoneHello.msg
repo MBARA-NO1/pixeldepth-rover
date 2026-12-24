@@ -1,5 +1,5 @@
-# hello (4.1): sent once by the phone right after it connects. Published latched.
-std_msgs/Header header   # stamp: Pi receive time
+# hello (4.1): published latched by the phone when it starts the link.
+std_msgs/Header header   # stamp: phone wall clock (not time-synced yet)
 
 PhoneStamp phone
 string device
@@ -9,4 +9,4 @@ float64 map_cell_m
 string aruco_dictionary
 float64 aruco_side_m
 float64 max_mapping_range_m
-string config_json           # the whole "config" object, for fields this message does not know yet
+string config_json           # the same settings as JSON, plus any the phone adds later

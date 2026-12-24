@@ -23,7 +23,9 @@ IFACE=${IFACE:-wlan0}
 AP_ADDR=192.168.50.1/24     # NOT 192.168.4.x: the lab network is 192.168.4.0/24 (router 192.168.4.1)
 AP_PREFIX=192.168.50.
 AP_CHANNEL=6                # 2.4 GHz: longer range outdoors; regulatory domain is unset
-PHONE_PORT=8765
+# ROS 2 / DDS (spec v0.8: the phone is a ROS 2 node). RTPS ports for ROS_DOMAIN_ID 0:
+# discovery 7400 (multicast) / 7410+, user traffic 7411+ (2 per participant). 7400-7700 = domain 0.
+DDS_PORTS=7400:7700
 USER_HOME=$(getent passwd "${SUDO_USER:-$USER}" | cut -d: -f6)
 ENV_FILE=${ENV_FILE:-$USER_HOME/.config/pixeldepth-rover/wifi_ap.env}
 
@@ -62,9 +64,9 @@ cmd_create() {
   if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
     ufw allow in on "$IFACE" to any port 67 proto udp comment 'rover-ap DHCP' >/dev/null
     ufw allow in on "$IFACE" to any port 53 comment 'rover-ap DNS' >/dev/null
-    ufw allow in on "$IFACE" to any port "$PHONE_PORT" proto tcp comment 'phone_bridge' >/dev/null
+    ufw allow in on "$IFACE" to any port "$DDS_PORTS" proto udp comment 'ROS 2 DDS (domain 0)' >/dev/null
     ufw allow in on "$IFACE" to any port 22 proto tcp comment 'ssh via rover-ap' >/dev/null
-    echo "ufw: allowed DHCP, DNS, $PHONE_PORT/tcp, 22/tcp on $IFACE"
+    echo "ufw: allowed DHCP, DNS, $DDS_PORTS/udp (DDS), 22/tcp on $IFACE"
   fi
 }
 

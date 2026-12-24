@@ -11,17 +11,18 @@
 
 > 今あるAndroidアプリの説明は、末尾の「[現在のAndroidアプリ（実装済み）](#現在のandroidアプリ実装済み)」にまとめています。
 
-> **スマホとPiの通信は [PHONE_PI_INTERFACE.md](PHONE_PI_INTERFACE.md) で取り決め直しました**（2026-12-04）。rosbridge（9090番）ではなく、Pi側の自作ノード `phone_bridge` がWebSocket（`ws://<Pi>:8765/phone`）で直接受けます。時刻のオフセットも、スマホではなくPi側で推定します。この README の1〜4章にある rosbridge、`/phone/odom`・`/phone/imu`、`sand_mapper_*` の記述は当初の案です。通信と座標の決まりは仕様書が優先します。
+> **スマホとPiの通信は [PHONE_PI_INTERFACE.md](PHONE_PI_INTERFACE.md) で取り決め直しました**（2026-12-04、v0.8 で 2026-12-10 に再変更）。rosbridge（9090番）ではなく、スマホのアプリ自身が [jros2](https://github.com/ihmcrobotics/jros2) で ROS 2 ノードになり、`/phone/pose` などを直接出します（v0.7 までは Pi の `phone_bridge` が WebSocket で受けていました）。時刻のオフセットは Pi 側の `phone_bridge` が推定します。この README の1〜4章にある rosbridge、`/phone/odom`・`/phone/imu`、`sand_mapper_*` の記述は当初の案です。通信と座標の決まりは仕様書が優先します。
 
-### 進捗（2026-12-05 時点、仕様 v0.6）
+### 進捗（2026-12-24 時点、仕様 v0.15）
 
 | 項目 | 状態 |
 |---|---|
-| Androidアプリ：Pi連携（仕様書 8章） | 実装済み。実機とテスト用サーバー（`tools/fake_pi_server.py`）で確認済み（ArUco の `markers` も 2026-12-05 に実機で確認） |
-| Pi：`phone_interfaces`・`phone_bridge`（仕様書 9章 項目1の一部） | 実装済み。ダミーのスマホ（9章 項目2）、自動テスト、実機のスマホ（研究室の Wi-Fi 経由）で確認済み。詳細は [pi/README.md](pi/README.md) |
-| Pi：`geo_mapper`（9章 項目1の残り） | 未着手 |
+| Androidアプリ：Pi連携（仕様書 8章） | 実装済み。v0.8 で jros2（ROS 2）に置き換え、実機と Pi（rover-d、研究室の Wi-Fi）で確認済み（2026-12-10） |
+| Pi：`phone_interfaces`・`phone_bridge`（仕様書 9章 項目1の一部） | 実装済み。v0.8 で `phone_bridge` は時刻同期と生存確認だけになった。ダミーのスマホ（9章 項目2）、自動テスト、実機のスマホ（研究室の Wi-Fi 経由）で確認済み。詳細は [pi/README.md](pi/README.md) |
+| Pi：`rover_localization`・`geo_mapper`（9章 項目1の残り） | 実装済み。RTK の軌跡は屋外で確認。障害物・マーカーの地図は、ROS 2 版のダミーのスマホと模擬 GNSS で確認。実機（Pixel 10a・GNSS・コンパス）の統合は静止状態で動作を確認（2026-12-24、[記録](docs/field_tests/2026-12-24.md)）。**走行での精度と、実機での障害物の地図は未確認** |
 | Pi：Wi-Fiアクセスポイント（9章 項目5、`192.168.50.1`） | 切り替えスクリプトと戻す手順は用意済み。**まだ切り替えていません**（研究室の Wi-Fi 以外の経路がないため） |
-| Pi：RTK（`ublox_dgnss`・`ntrip_client`）、chrony（9章 項目3〜4） | 未着手 |
+| Pi：RTK（9章 項目3） | `f9p_gnss`（`rover_localization`）で屋外の RTK FIX を確認済み（2026-12-17）。`ublox_dgnss` 用の launch は作成済みで、受信機での確認はまだ |
+| Pi：chrony（9章 項目4） | 未着手 |
 
 ---
 
@@ -142,7 +143,9 @@ gitで管理しています（GitHubのprivateリポジトリ `MBARA-NO1/pixelde
 | 机上での開発 | PC・Pi・スマホを同じルーターに接続します |
 | 現地 | **PiをWi-Fiアクセスポイントにします**（`192.168.50.1`。手順と、研究室の Wi-Fi に戻す方法は [pi/README.md](pi/README.md)）。スマホとPCはそこに接続し、補正情報（NTRIP）は、スマホのテザリングやUSBドングルなど別の回線で取ります。基準局を自分で立てる場合は、無線機でRTCMを受け取る方法もあります |
 
-アプリでは、接続先のURL（例：`ws://192.168.50.1:8765/phone`）を「Pi連携」ボタンの長押しで変えられます。
+スマホと Pi は ROS 2（DDS）でつながるので、接続先のアドレスは設定しません（同じネットワークにいれば自動で見つかります）。アプリでは `ROS_DOMAIN_ID`（既定 0）を「メニュー」の「Pi連携のドメイン番号」で変えられます。
+
+アプリの画面（v0.3.0）: 上に Pi・GPS・方位の状態と、次にすることの案内。下に地図（タップで全画面）。「モニター」で Pi の Web モニター（GPS マッピングの記録開始・停止も）をアプリの中で開きます。Pi連携の ON/OFF、`ROS_DOMAIN_ID`、地図の向き、校正、詳細表示、地図リセットは「メニュー」にあります。
 
 ---
 
@@ -160,7 +163,7 @@ gitで管理しています（GitHubのprivateリポジトリ `MBARA-NO1/pixelde
 - **方位**：ROSのyawはENU基準で、**東が0、反時計回りが正**です。スマホの方位（真北が0、時計回り）は `yaw = 90° − heading` に変換します。
 - **磁気偏角**：アプリが偏角を補正して真北基準で送る場合、`navsat_transform` の `magnetic_declination_radians` は **0** にします（二重に補正しないため）。
 - **レバーアーム**：`base_link` から `camera_link` と `gnss_link` までの距離（前後・左右・高さ）を実測し、`static_transform_publisher` で設定します。**数十cmのずれがあると、そのまま地図の誤差になります。**
-- カメラの高さは0.40m（`GroundConfig.MOUNT_HEIGHT_M`）。台を変えたら、ここと上のTFの両方を直します。
+- カメラの高さは約0.80m（`GroundConfig.MOUNT_HEIGHT_M`。2026-12-24 に 0.40m から変更）。台を変えたら、ここと上のTFの両方を直します。
 
 ### スマホ → Pi のメッセージ（rosbridge）
 
@@ -214,20 +217,23 @@ Androidでは、時刻合わせに使うNTPサーバーを自由に指定でき�
 
 **完了条件**：スマホを回すと、RViz2で `camera_link` が同じ向きに回る。時刻のずれが10ms以内で安定している。
 
-### Phase 3：センサー統合（robot_localization）
-- [ ] `ekf_local`（world_frame = `odom`）：`/phone/odom`（速度、または `differential: true` を付けた姿勢）と `/phone/imu` を統合する
-- [ ] `ekf_global`（world_frame = `map`）：上記に加えて、`navsat_transform` が出力する `/odometry/gps` を統合する
-- [ ] `navsat_transform`：`magnetic_declination_radians: 0`、`yaw_offset: 0`、`zero_altitude: true`
+### Phase 3：センサー統合
+当初の `robot_localization` の案は、自作の `rover_localization` に置き換えました（スマホの VIO が連続した自己位置を出すので、`phone_map` → ENU の変換だけを推定します。仕様書 6.3）。
+- [x] `localizer`：スマホの VIO、GNSS、コンパス 2 種類を統合する（実機 3 つの同時動作は静止状態で確認、2026-12-24）
+- [x] スマホの地図を、GPS の位置と方位（北が上）で表示する（仕様書 4.8。方位が決まった後の表示は模擬信号で確認）
+- [ ] RTK FIX で 5 m 以上走り、軌跡合わせ（`trajectory`）で方位が決まることを実機で確かめる
+- [ ] WitMotion が `disturbed` になる原因を調べる（2026-12-24 は磁場の大きさが校正時の 1.24 倍。ローバーに載せた状態で校正し直すか、置き場所を変える）
+- [ ] `antenna_to_camera`、`mount_yaw_deg`、カメラの高さを実測して設定する
 - [ ] **スマホのコンパスを検証する**：直進しているときのRTKの進行方向とコンパスの方位を比べ、ずれの平均と標準偏差を記録する
 - [ ] Pi・バッテリー・モーターの近くで磁気が乱れないか確認し、スマホの設置位置を決める
 
 **完了条件**：10m程度の直線を往復したとき、`map` 座標系の軌跡がRTKの軌跡と10cm以内で一致し、方位のずれが±5°以内に収まる。
 
 ### Phase 4：ランドマーク地図（石・ArUco）
-- [ ] `landmark_mapper` ノードを作る：観測をTFで `map` 座標系に変換し、近い観測同士をまとめる（今のアプリにある「0.5m以内を統合」「3回以上観測したら確定」と同じ考え方）
+- [x] `landmark_mapper` ノードを作る（`geo_mapper` として実装。実機での確認はまだ）：観測をTFで `map` 座標系に変換し、近い観測同士をまとめる（今のアプリにある「0.5m以内を統合」「3回以上観測したら確定」と同じ考え方）
 - [ ] ArUcoはIDごとに、1/距離² で重み付けした平均を取り、外れ値を除く（`ArucoVerifier.kt` の処理を移植する）
-- [ ] `geojson_exporter`：石（Point：高さ・幅・観測回数）、ArUco（Point：ID・ばらつき）、軌跡（LineString）を、WGS84の緯度経度で出力する
-- [ ] 現地での操作手順（起動 → Fixを待つ → 記録開始 → 走行 → 保存）を `docs/` にまとめる
+- [x] `geojson_exporter`（`geo_mapper` に含めた）：石（Point：高さ・幅・観測回数）、ArUco（Point：ID・ばらつき）、軌跡（LineString）を、WGS84の緯度経度で出力する
+- [x] 現地での操作手順（起動 → Fixを待つ → 記録開始 → 走行 → 保存）を `docs/` にまとめる（[docs/field_procedure.md](docs/field_procedure.md)。屋外ではまだ試していない）
 
 **完了条件**：ArUcoマーカーをRTKで直接測った位置と、地図上の推定位置の差が**15cm以内**に収まる（距離2m以内で観測した場合）。
 
@@ -276,7 +282,7 @@ Androidでは、時刻合わせに使うNTPサーバーを自由に指定でき�
 Pixel 6aの背面カメラとARCore Depth APIを使い、照準位置の表面までの距離、カメラのローカルな6自由度の姿勢、疎な点群、2Dの占有格子を同時に取得するAndroidアプリです。
 
 - 詳しい機能・座標系・出力CSV・実機での検証手順：[`README_V2_SYSTEM.md`](README_V2_SYSTEM.md)
-- 地面障害物の検出（固定マウント0.40m、RANSACによる床推定）：[`README_GROUND_OBSTACLE.md`](README_GROUND_OBSTACLE.md)
+- 地面障害物の検出（固定マウント約0.80m、RANSACによる床推定）：[`README_GROUND_OBSTACLE.md`](README_GROUND_OBSTACLE.md)
 - GPS・コンパスによる記録（RTKを導入するまでの暫定機能）：[`README_GPS_COMPASS.md`](README_GPS_COMPASS.md)
 
 ### クイックスタート
