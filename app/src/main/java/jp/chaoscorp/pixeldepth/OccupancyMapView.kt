@@ -20,7 +20,8 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /**
- * Camera-centred occupancy map view (map frame: up = initial camera forward).
+ * Camera-centred occupancy map view. With a [GeoMapFrame] from the Pi: north up, GNSS position, heading and track.
+ * Without one: the local frame, up = initial camera forward.
  * [spanMeters] is the visible width/height. With [interactiveZoom] the user can pinch to zoom.
  */
 class OccupancyMapView @JvmOverloads constructor(
@@ -34,6 +35,8 @@ class OccupancyMapView @JvmOverloads constructor(
     var showDetailLabels = false
 
     private var snapshot: OccupancyMapSnapshot? = null
+    private var geo: GeoMapFrame? = null
+    private var trail: GeoTrail? = null
     private var mapBitmap: Bitmap? = null
     private var pixels = IntArray(0)
     private val bitmapPaint = Paint() // no filtering: crisp cells when zoomed
@@ -50,6 +53,7 @@ class OccupancyMapView @JvmOverloads constructor(
     private val gridLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x30FFFFFF; strokeWidth = dp(1f); style = Paint.Style.STROKE }
     private val playerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(0, 225, 255); style = Paint.Style.FILL }
     private val playerLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(0, 255, 240); strokeWidth = dp(2f); style = Paint.Style.STROKE }
+    private val trailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(90, 220, 120); strokeWidth = dp(2f); style = Paint.Style.STROKE; strokeJoin = Paint.Join.ROUND }
     private val fovPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x5000E1FF; style = Paint.Style.FILL }
     private val markerFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(255, 215, 0); style = Paint.Style.FILL }
     private val markerStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; strokeWidth = dp(1f); style = Paint.Style.STROKE }
@@ -72,8 +76,9 @@ class OccupancyMapView @JvmOverloads constructor(
         typeface = android.graphics.Typeface.create("sans-serif-bold", android.graphics.Typeface.BOLD)
     }
 
-    internal fun updateMap(newSnapshot: OccupancyMapSnapshot) {
+    internal fun updateMap(newSnapshot: OccupancyMapSnapshot, geoFrame: GeoMapFrame?, geoTrail: GeoTrail?) {
         snapshot = newSnapshot
+        geo = geoFrame; trail = geoTrail
         renderMapBitmap(newSnapshot)
         postInvalidate()
     }
@@ -127,10 +132,14 @@ class OccupancyMapView @JvmOverloads constructor(
         val spanCells = spanMeters / snap.cellSizeMeters
         val ppc = min(mapDest.width(), mapDest.height()) / spanCells // screen px per cell
         val cx = mapDest.centerX(); val cy = mapDest.centerY()
-        fun sx(cellX: Float) = cx + (cellX - snap.cameraCellX) * ppc
-        fun sy(cellY: Float) = cy + (cellY - snap.cameraCellY) * ppc
-        fun cellX(mapX: Float) = (mapX - snap.minX) / snap.cellSizeMeters
-        fun cellY(forward: Float) = (snap.maxForward - forward) / snap.cellSizeMeters
+        val geoFrame = geo
+        val upDeg = geoFrame?.thetaDeg?.toFloat() ?: 0f // screen angle (clockwise) of the local forward axis
+        val ppm = ppc / snap.cellSizeMeters
+        val camMapX = snap.minX + snap.cameraCellX * snap.cellSizeMeters
+        val camMapF = snap.maxForward - snap.cameraCellY * snap.cellSizeMeters
+        val upSin = sin(Math.toRadians(upDeg.toDouble())).toFloat(); val upCos = cos(Math.toRadians(upDeg.toDouble())).toFloat()
+        fun px(mapX: Float, forward: Float) = cx + ((mapX - camMapX) * upCos + (forward - camMapF) * upSin) * ppm
+        fun py(mapX: Float, forward: Float) = cy - (-(mapX - camMapX) * upSin + (forward - camMapF) * upCos) * ppm
 
         val save = canvas.save()
         canvas.clipPath(Path().apply { addRoundRect(rect, dp(12f), dp(12f), Path.Direction.CW) })
@@ -138,26 +147,37 @@ class OccupancyMapView @JvmOverloads constructor(
 
         // Occupancy cells
         val bmpSave = canvas.save()
-        canvas.translate(sx(0f), sy(0f))
+        canvas.rotate(upDeg, cx, cy)
+        canvas.translate(cx - snap.cameraCellX * ppc, cy - snap.cameraCellY * ppc)
         canvas.scale(ppc, ppc)
         canvas.drawBitmap(bmp, 0f, 0f, bitmapPaint)
         canvas.restoreToCount(bmpSave)
 
-        // 1 m grid lines at integer map metres (visible extent can exceed spanMeters on the long side)
-        val camMapX = snap.minX + snap.cameraCellX * snap.cellSizeMeters
-        val camMapF = snap.maxForward - snap.cameraCellY * snap.cellSizeMeters
+        // 1 m grid lines at integer metres, east/north or local (visible extent can exceed spanMeters on the long side)
+        val gridX = geoFrame?.east(camMapX, camMapF) ?: camMapX.toDouble()
+        val gridY = geoFrame?.north(camMapX, camMapF) ?: camMapF.toDouble()
         val reach = spanMeters * max(mapDest.width(), mapDest.height()) / min(mapDest.width(), mapDest.height())
-        for (k in floor(camMapX - reach).toInt()..ceil(camMapX + reach).toInt()) {
-            val x = sx(cellX(k.toFloat())); canvas.drawLine(x, mapDest.top, x, mapDest.bottom, gridLinePaint)
+        for (k in floor(gridX - reach).toInt()..ceil(gridX + reach).toInt()) {
+            val x = cx + ((k - gridX) * ppm).toFloat(); canvas.drawLine(x, mapDest.top, x, mapDest.bottom, gridLinePaint)
         }
-        for (k in floor(camMapF - reach).toInt()..ceil(camMapF + reach).toInt()) {
-            val y = sy(cellY(k.toFloat())); canvas.drawLine(mapDest.left, y, mapDest.right, y, gridLinePaint)
+        for (k in floor(gridY - reach).toInt()..ceil(gridY + reach).toInt()) {
+            val y = cy - ((k - gridY) * ppm).toFloat(); canvas.drawLine(mapDest.left, y, mapDest.right, y, gridLinePaint)
+        }
+
+        // GNSS track
+        if (geoFrame != null) {
+            val path = Path()
+            trail?.forEach { e, n ->
+                val x = cx + ((e - gridX) * ppm).toFloat(); val y = cy - ((n - gridY) * ppm).toFloat()
+                if (path.isEmpty) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            canvas.drawPath(path, trailPaint)
         }
 
         // Ground obstacle labels (fullscreen only)
         if (showDetailLabels) {
             for (o in snap.obstacles) {
-                val ox = sx(cellX(o.mapXMeters)); val oy = sy(cellY(o.forwardMeters))
+                val ox = px(o.mapXMeters, o.forwardMeters); val oy = py(o.mapXMeters, o.forwardMeters)
                 if (!mapDest.contains(ox, oy)) continue
                 canvas.drawText(String.format(Locale.JAPAN, "#%d %.0fcm", o.id, o.heightMeters * 100f), ox + dp(6f), oy + dp(4f), obstacleTextPaint)
             }
@@ -166,7 +186,7 @@ class OccupancyMapView @JvmOverloads constructor(
         // ArUco landmarks: square sized to the 20 cm marker (at least 8 dp) + ID label
         val half = max(0.10f / snap.cellSizeMeters * ppc, dp(4f))
         for (m in snap.markers) {
-            val mx = sx(cellX(m.mapXMeters)); val my = sy(cellY(m.forwardMeters))
+            val mx = px(m.mapXMeters, m.forwardMeters); val my = py(m.mapXMeters, m.forwardMeters)
             if (mx < mapDest.left - half || mx > mapDest.right + half || my < mapDest.top - half || my > mapDest.bottom + half) continue
             canvas.drawRect(mx - half, my - half, mx + half, my + half, markerFillPaint)
             canvas.drawRect(mx - half, my - half, mx + half, my + half, markerStrokePaint)
@@ -175,7 +195,7 @@ class OccupancyMapView @JvmOverloads constructor(
         }
 
         // Camera: always at the centre
-        val yaw = snap.cameraYawRad
+        val yaw = snap.cameraYawRad + Math.toRadians(upDeg.toDouble()).toFloat()
         val fanRadius = if (showDetailLabels) dp(48f) else dp(26f)
         val fovHalfAngle = Math.toRadians(32.0).toFloat()
         val fanPath = Path().apply {
@@ -194,7 +214,8 @@ class OccupancyMapView @JvmOverloads constructor(
 
         canvas.drawRoundRect(rect, dp(12f), dp(12f), borderPaint)
         canvas.drawText("地面:${snap.obstacles.size}  ArUco:${snap.markers.size}", dp(10f), labelSize + dp(2f), textPaint)
-        val headingText = "▲ 初期正面"
+        val headingText = if (geoFrame == null) "▲ 初期正面" else "▲ 北 (${geoFrame.headingLabel})"
+        headingPaint.color = if (geoFrame != null && !geoFrame.headingFromGnss) Color.rgb(255, 170, 60) else Color.rgb(0, 225, 255)
         canvas.drawText(headingText, width - dp(10f) - headingPaint.measureText(headingText), labelSize + dp(2f), headingPaint)
         val footer = if (showDetailLabels) String.format(Locale.JAPAN, "%.1fm四方 · 格子1m · ピンチで拡大縮小", spanMeters)
         else String.format(Locale.JAPAN, "%.0fm四方 · 格子1m · タップで全画面", spanMeters)

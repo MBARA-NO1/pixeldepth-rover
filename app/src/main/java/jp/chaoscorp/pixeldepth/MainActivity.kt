@@ -54,6 +54,7 @@ class MainActivity : Activity() {
     private lateinit var occupancyMapView: OccupancyMapView
     private lateinit var fullMapContainer: FrameLayout
     private lateinit var fullMapView: OccupancyMapView
+    private val geoTrail = GeoTrail()
     private lateinit var fullMapInfoText: TextView
     private lateinit var geoButton: Button
     private lateinit var geoText: TextView
@@ -308,6 +309,7 @@ class MainActivity : Activity() {
         button("＋", 0xFF34434B.toInt(), 0.6f) { fullMapView.zoomBy(1.4f) }
         button("地図リセット", 0xFF7A3B3B.toInt(), 1.2f) {
             glView.queueEvent { renderer.resetOccupancyMap() }
+            geoTrail.clear()
             statusText.text = "環境マップ・ArUcoマップ・VIO原点をリセットしました"
             fullMapInfoText.text = "リセットしました"
         }
@@ -648,7 +650,13 @@ class MainActivity : Activity() {
             }
             detailText.text = "$rawLabel · $validationLabel · strict ${metrics.rawStrictPixels}/${metrics.validDepthPixels}px · ${metrics.sampleCount}件の新規Depth画像 · ${metrics.rawSampleReason}"
             val p = metrics.localPose
-            poseText.text = if (p != null) String.format(
+            val geo = piLink.geoMapFrame()
+            if (geo != null && p != null) geoTrail.add(geo, geo.east(p.xMeters, p.forwardMeters), geo.north(p.xMeters, p.forwardMeters))
+            poseText.text = if (p != null && geo != null) String.format(
+                Locale.JAPAN, "GPS 東 %+.2f m  北 %+.2f m ±%.2f m %s · 方位 %.0f°±%.0f° (%s) · 高さ %.2f m · 床: %s",
+                geo.east(p.xMeters, p.forwardMeters), geo.north(p.xMeters, p.forwardMeters), geo.positionSigmaM, geo.rtkLabel,
+                geo.headingDeg(p.yawRad), geo.thetaSigmaDeg, geo.headingLabel, p.heightMeters, metrics.occupancySnapshot?.groundSource ?: "未取得"
+            ) else if (p != null) String.format(
                 Locale.JAPAN, "VIO X %+.2f m  前方 %+.2f m  高さ %.2f m  yaw %+.1f° · 床: %s",
                 p.xMeters, p.forwardMeters, p.heightMeters, Math.toDegrees(p.yawRad.toDouble()), metrics.occupancySnapshot?.groundSource ?: "未取得"
             ) else "VIO: tracking paused · ${metrics.trackingFailureReason}"
@@ -685,10 +693,10 @@ class MainActivity : Activity() {
             )
             obstacleText.text = obstacleSummary(metrics.occupancySnapshot)
             metrics.occupancySnapshot?.let { snap ->
-                occupancyMapView.updateMap(snap)
+                occupancyMapView.updateMap(snap, geo, geoTrail)
                 if (fullMapContainer.visibility == android.view.View.VISIBLE) {
-                    fullMapView.updateMap(snap)
-                    fullMapInfoText.text = fullMapInfo(snap)
+                    fullMapView.updateMap(snap, geo, geoTrail)
+                    fullMapInfoText.text = (if (geo != null) String.format(Locale.JAPAN, "緯度 %.7f 経度 %.7f ±%.2f m\n", geo.cameraLat, geo.cameraLon, geo.positionSigmaM) else "") + fullMapInfo(snap)
                 }
             }
             if (!renderer.isRecording) statusText.text = metrics.status

@@ -30,7 +30,7 @@ internal data class PiStatus(
 )
 
 /**
- * ROS 2 link to the Raspberry Pi (PHONE_PI_INTERFACE.md v0.8). The phone is a ROS 2 node (jros2 / Fast-DDS)
+ * ROS 2 link to the Raspberry Pi (PHONE_PI_INTERFACE.md, since v0.8). The phone is a ROS 2 node (jros2 / Fast-DDS)
  * and publishes the /phone/... topics itself; the Pi's phone_bridge only does the time sync.
  *
  * - [submit] is called from the GL thread; all message building and publishing runs on one private executor.
@@ -77,6 +77,7 @@ internal class PiLink(
     @Volatile private var lastError: String? = null
     @Volatile private var nodeAddress: String? = null
     @Volatile private var piStatus: PiStatus? = null
+    @Volatile private var geoFrame: GeoMapFrame? = null
     @Volatile private var latestEpoch = 0
     @Volatile private var sentMessages = 0L
     /** Last /phone/time_sync_req: proves the Pi's phone_bridge is running and reaches us. */
@@ -145,6 +146,11 @@ internal class PiLink(
         }
     }
 
+    /** GNSS placement of the current local map, or null when the Pi has none (or it is old / for another epoch). */
+    fun geoMapFrame(): GeoMapFrame? = geoFrame?.takeIf {
+        enabled && it.mapEpoch == latestEpoch && SystemClock.elapsedRealtime() - it.receivedMonoMs <= PI_TIMEOUT_MS
+    }
+
     /** One-line status for the UI. */
     fun statusLine(): String {
         if (!enabled) return "Pi連携: OFF"
@@ -203,7 +209,7 @@ internal class PiLink(
         retryFuture?.cancel(false); retryFuture = null
         pubs = null
         nodeAddress = null; nodeNetwork = null
-        lastRequestMonoMs = 0L; offsetMonoMs = 0L
+        lastRequestMonoMs = 0L; offsetMonoMs = 0L; geoFrame = null
         val n = node ?: return
         node = null
         try { n.close() } catch (e: Throwable) { Log.w(TAG, "node close failed", e) }
@@ -250,6 +256,18 @@ internal class PiLink(
                 mappedObstacles = s.getMappedObstacles().takeIf { it >= 0 },
                 mappedMarkers = s.getMappedMarkers().takeIf { it >= 0 },
                 receivedMonoMs = SystemClock.elapsedRealtime()
+            )
+        }, streamQoS())
+        n.createSubscription(ROS2Topic("/phone/geo_transform", phone_interfaces.GeoTransform::class.java), { reader ->
+            val g = reader.read()
+            geoFrame = if (!g.getValid()) null else GeoMapFrame(
+                thetaDeg = g.getThetaDeg(), thetaSigmaDeg = g.getThetaSigmaDeg(),
+                headingFromGnss = g.getHeadingFromGnss(), headingSource = g.getHeadingSourceAsString(),
+                eastM = g.getEastM(), northM = g.getNorthM(),
+                positionSigmaM = g.getPositionSigmaM(), rtk = g.getRtkAsString(),
+                datumLat = g.getDatumLatDeg(), datumLon = g.getDatumLonDeg(),
+                cameraLat = g.getCameraLatDeg(), cameraLon = g.getCameraLonDeg(),
+                mapEpoch = g.getMapEpoch().toInt(), receivedMonoMs = SystemClock.elapsedRealtime()
             )
         }, streamQoS())
         return p
