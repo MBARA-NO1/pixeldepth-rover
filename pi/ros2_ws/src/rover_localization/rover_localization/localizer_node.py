@@ -196,9 +196,11 @@ class LocalizerNode(Node):
         e, n, u = self._frame.to_enu(msg.latitude, msg.longitude, msg.altitude)
         fix = (stamp_s(msg.header.stamp), e, n, u, hacc)
         gs = self._gnss_status
-        if gs is None or time.monotonic() - gs[1] > 3.0:
-            self._aligner.add_gnss(*fix)     # driver without gnss/status: hacc is all there is
-        elif stamp_s(gs[0].header.stamp) == fix[0]:
+        if self._held_fix is not None:
+            # its status never came. A driver without gnss/status: hacc is all there is
+            self._aligner.add_gnss(*self._held_fix, fixed=gs is None)
+            self._held_fix = None
+        if gs is not None and stamp_s(gs[0].header.stamp) == fix[0]:
             self._aligner.add_gnss(*fix, fixed=gs[0].rtk == 'fixed')
         else:
             self._held_fix = fix

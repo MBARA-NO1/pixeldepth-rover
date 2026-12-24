@@ -4,13 +4,14 @@ f9p_gnss:
     port: /dev/ttyACM0
     baud: 115200
     frame_id: gnss_antenna
-    latency_s: 0.05            # NAV-PVT arrives this long after the measurement (estimate)
+    min_latency_s: 0.08        # shortest delay of NAV-PVT after its epoch (measured 2026-12-24, NTP +-15 ms)
     ntrip_params_file: ~/.config/pixeldepth-rover/ntrip.yaml   # ntrip is a launch argument
 
 witmotion_compass:
   ros__parameters:
     port: /dev/ttyUSB0
     baud: 9600
+    latency_s: 0.05            # serial transfer at 9600 baud; the filter delay of the sensor is unknown
     calibration_file: ~/compass_calib/mag_calib_20261210.json
     declination_deg: -8.4      # Tottori, west 8.4 deg
     mount_yaw_deg: 0.0         # TODO: measure outdoors (indoor checks on 2026-12-10 were off by 50-100 deg)

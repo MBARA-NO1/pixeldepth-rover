@@ -251,3 +251,18 @@ def test_missed_movement_restarts_from_gnss():
             al.add_gnss(t, 25.0, 0.0, 0.0, 2.0, fixed=False)
             sol = al.solve(t)
     assert sol.t_e == pytest.approx(25.0, abs=0.1)
+
+
+def test_compass_waits_for_the_vio_of_its_time():
+    # turning at 40 deg/s; the VIO arrives 0.15 s after the compass reading of the same time
+    al = Aligner()
+    for k in range(60):
+        t = k / 10.0
+        al.add_compass('witmotion', t, 30.0 + 40.0 * t, 5.0)
+        if k >= 2:
+            tv = t - 0.15
+            al.add_vio(tv, 0.0, 0.0, 0.4, 40.0 * tv)
+        if k % 5 == 0:
+            al.solve(t)
+    sol = al.solve(5.9)
+    assert sol.theta_by_source['witmotion'] == pytest.approx(30.0, abs=0.3)

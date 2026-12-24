@@ -1,5 +1,6 @@
 """u-blox UBX framing and NAV-PVT decoding (ZED-F9P). No ROS."""
 import struct
+from collections import deque
 from dataclasses import dataclass
 
 SYNC = b'\xb5\x62'
@@ -88,3 +89,25 @@ def parse_nav_pvt(p):
         lat_deg=lat * 1e-7, lon_deg=lon * 1e-7, height_m=h / 1000.0, h_msl_m=hmsl / 1000.0,
         h_acc_m=hacc / 1000.0, v_acc_m=vacc / 1000.0,
         ground_speed_mps=gspeed / 1000.0, heading_motion_deg=head_mot * 1e-5)
+
+
+class EpochClock:
+    """Receiver epochs (iTOW) -> Pi clock. NAV-PVT arrives with a delay that varies by 0.2 s, but
+    iTOW is exact, so the smallest delay of the last epochs gives the offset between the clocks.
+    min_latency_s: that smallest delay. Needs no NTP: the result is on the clock of rx_s."""
+
+    WEEK = 604800.0
+
+    def __init__(self, min_latency_s, window=120):
+        self.min_latency_s = min_latency_s
+        self._d = deque(maxlen=window)
+
+    def stamp(self, itow_ms, rx_s):
+        tow = itow_ms / 1000.0
+        ref = self._d[-1] if self._d else rx_s % self.WEEK - tow
+        d = rx_s % self.WEEK - tow
+        d = ref + (d - ref + self.WEEK / 2) % self.WEEK - self.WEEK / 2    # week rollover
+        if self._d and abs(d - ref) > 1.5:    # a clock was set
+            self._d.clear()
+        self._d.append(d)
+        return rx_s - (d - min(self._d)) - self.min_latency_s

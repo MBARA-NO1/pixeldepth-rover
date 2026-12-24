@@ -192,6 +192,7 @@ class Aligner:
         self.compasses = {}
         self.pairs = deque()
         self._pending = deque()
+        self._pending_compass = deque(maxlen=1000)
         self._held_traj = None     # (t, theta, sigma) of the last trajectory fit
         self._new_pairs = deque(maxlen=30)   # not yet used for the position
         self._pos = None           # camera (e, n, u), VIO (r, f, z) there, sigma, t of the last GNSS
@@ -205,12 +206,11 @@ class Aligner:
 
     def add_compass(self, source, t, camera_heading_deg, sigma_deg, vio_yaw_deg=None):
         """A true heading of the camera viewing direction. vio_yaw_deg: the VIO yaw of the same
-        frame if known (phone compass); otherwise it is taken from the VIO track at t."""
+        frame if known (phone compass); otherwise the reading waits until the VIO track, which
+        arrives later over Wi-Fi, covers t (see _pair_compass)."""
         if vio_yaw_deg is None or not math.isfinite(vio_yaw_deg):
-            s = self.vio.at(t, self.p.vio_max_extrap_s)
-            if s is None:
-                return False
-            vio_yaw_deg = s[3]
+            self._pending_compass.append((source, t, camera_heading_deg, sigma_deg))
+            return True
         if source not in self.compasses:
             self.compasses[source] = HeadingFilter(self.p.compass_tau_s, self.p.compass_stale_s)
         self.compasses[source].add(t, wrap180(camera_heading_deg - vio_yaw_deg), sigma_deg)
@@ -221,6 +221,17 @@ class Aligner:
         fixed: RTK FIX, i.e. hacc can be trusted."""
         if math.isfinite(hacc) and hacc > 0:
             self._pending.append((t, e, n, u, hacc, fixed))
+
+    def _pair_compass(self, now):
+        last = self.vio.last_t
+        while self._pending_compass:
+            source, t, heading, sigma = self._pending_compass[0]
+            if last is not None and t > last and now - t < self.p.gnss_pair_wait_s:
+                break   # VIO for this time may still come
+            self._pending_compass.popleft()
+            s = self.vio.at(t, self.p.vio_max_extrap_s)
+            if s is not None:
+                self.add_compass(source, t, heading, sigma, s[3])
 
     def _pair_pending(self, now):
         last = self.vio.last_t
@@ -332,6 +343,7 @@ class Aligner:
 
     # ---- solve -------------------------------------------------------------------------------
     def solve(self, now):
+        self._pair_compass(now)
         self._pair_pending(now)
         sol = Solution()
         prev = self.solution

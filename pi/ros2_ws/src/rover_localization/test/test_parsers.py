@@ -84,3 +84,16 @@ def test_enu_round_trip():
     assert u == pytest.approx(1.0, abs=0.01)
     lat, lon, h = fr.to_lla(e, n, u)
     assert (lat, lon, h) == pytest.approx((35.5166 + 1e-5, 134.1718 + 1e-5, 41.0), abs=1e-9)
+
+
+def test_epoch_clock_removes_jitter_over_week_rollover():
+    import random
+    rng = random.Random(3)
+    clock, start = ubx.EpochClock(0.08), 1798329540.0     # any Pi time
+    for k in range(120):
+        true = start + k
+        itow = round(((604740 + k) % 604800) * 1000)
+        delay = 0.08 if k == 3 else rng.uniform(0.08, 0.28)
+        s = clock.stamp(itow, true + delay)
+        if k > 3:
+            assert s == pytest.approx(true, abs=1e-3)

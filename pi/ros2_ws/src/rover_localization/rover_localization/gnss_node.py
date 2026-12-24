@@ -53,7 +53,7 @@ class F9pGnssNode(Node):
         self._port = p('port', '/dev/ttyACM0').value
         self._baud = p('baud', 115200).value
         self._frame_id = p('frame_id', 'gnss_antenna').value
-        self._latency = p('latency_s', 0.05).value
+        self._epoch_clock = ubx.EpochClock(p('min_latency_s', 0.08).value)
         use_ntrip = p('ntrip', False).value
         ntrip_file = p('ntrip_params_file', '~/.config/pixeldepth-rover/ntrip.yaml').value
 
@@ -93,7 +93,7 @@ class F9pGnssNode(Node):
                         self.get_logger().warning(str(e))
 
     def _publish(self, pvt, rx_ns):
-        stamp_ns = rx_ns - int(self._latency * 1e9)
+        stamp_ns = int(self._epoch_clock.stamp(pvt.itow_ms, rx_ns * 1e-9) * 1e9)
         stamp = rclpy.time.Time(nanoseconds=stamp_ns).to_msg()
         fix = NavSatFix()
         fix.header.stamp, fix.header.frame_id = stamp, self._frame_id
