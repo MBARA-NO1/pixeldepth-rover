@@ -20,6 +20,7 @@ are counted by reason in info.json.
 """
 import json
 import math
+import signal
 import time
 
 import rclpy
@@ -237,7 +238,15 @@ class GeoMapper(Node):
             self.get_logger().info(f'saved {self._stop()}')
 
 
+def _interrupt_once(signum, frame):
+    """Ctrl-C under ros2 launch arrives twice (from the terminal and from launch). Only the first
+    one interrupts; the second would abort the final save."""
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    raise KeyboardInterrupt
+
+
 def main(args=None):
+    signal.signal(signal.SIGINT, _interrupt_once)   # before init: rclpy's handler calls this one
     rclpy.init(args=args)
     node = GeoMapper()
     try:
