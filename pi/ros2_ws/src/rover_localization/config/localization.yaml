@@ -25,7 +25,7 @@ localizer:
     camera_yaw_on_body_deg: 0.0          # phone viewing direction relative to rover forward
     use_witmotion: true
     use_phone_compass: false             # the heading comes from the compass on the Pi (WitMotion)
-    witmotion_sigma_deg: 5.0
+    witmotion_sigma_deg: 20.0            # until mount_yaw_deg is measured: keep it above geo_mapper's limit; then 5.0
     witmotion_disturbed_sigma_deg: 20.0  # used, but uncertain, while disturbed (above geo_mapper's limit); 0 = ignore
     phone_compass_min_sigma_deg: 10.0
     phone_compass_min_status: 2          # Android SENSOR_STATUS_ACCURACY_MEDIUM or better
