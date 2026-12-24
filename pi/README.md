@@ -74,6 +74,8 @@ ros2 launch rover_localization localization.launch.py gnss:=false   # GNSS は r
 | `localizer` | 下の方法で変換を推定し、スマホの pose ごとに出力 |
 | `geo_mapper` | RTK の軌跡を `~/maps/` に記録（下の「GPS マッピング」） |
 
+**まとめて起動・停止（rover-d のテスト用）:** `pi/tools/pixeldepth-test.sh start | stop | status | log`。端末を閉じても動き続ける（Pi を再起動したら `start` し直す）。`localizer` と `monitor` は、GPS マッピングの記録を続けたままそのノードだけを入れ替える。
+
 **今の値を見る:** 起動すると、Web のモニター（`monitor` ノード）も動きます。同じネットワークのスマホや PC のブラウザで `http://<Pi の IP>:8080/`（研究室の Wi-Fi では今 `http://192.168.4.110:8080/`、AP にしたら `http://192.168.50.1:8080/`）を開くと、自己位置・GPS・コンパスの値と軌跡が 0.5 秒ごとに更新されます。3 秒以上更新がない値は薄く表示します。開けないときは Pi のファイアウォールで `sudo ufw allow 8080/tcp`。止めるときは `monitor:=false`。
 - **コンパスの向きの確認**（ページの下）: 基板の決めた辺（X の矢印など）を北・東・南・西に向けてボタンを押すと、方角ごとのずれ、平均のずれ、`mount_yaw_deg` の候補が出ます。記録はモニターを止めると消えます。**建物の中では磁気が乱れて当てにならない**（2026-12-10 の室内の確認では、同じ方角で 50〜107° ずれた）ので、屋外の建物や車から離れた場所で使います
 
@@ -84,7 +86,7 @@ ros2 launch rover_localization localization.launch.py gnss:=false   # GNSS は r
 - `antenna_offset`: ローバーの基準点から見たアンテナの位置（前・右・上、m）
 
 **スマホも使うモード（`mode:=phone`）の方位（θ = `phone_map` の前方向の真北からの方位）の決め方**
-1. コンパス: Pi につないだ WitMotion（車体の方位）を使う。スマホのコンパスは既定で使わない（2026-12-24 から。使うときは `use_phone_compass: true`）。WitMotion が `disturbed` のときも捨てず、不確かさを 20°（`witmotion_disturbed_sigma_deg`）にして使う。この間は `geo_mapper` の上限 15° を超えるので、軌跡合わせが効くまで障害物とマーカーは記録されない。それぞれ「方位 − VIO の yaw」を 10 秒の時定数で平均
+1. コンパス: Pi につないだ WitMotion（車体の方位）を使う。スマホのコンパスは既定で使わない（2026-12-24 から。使うときは `use_phone_compass: true`）。WitMotion が `disturbed` のときも捨てず、不確かさを 20°（`witmotion_disturbed_sigma_deg`）にして使う。取り付け向き（`mount_yaw_deg`）を測るまでは、乱れていないときも 20°（`witmotion_sigma_deg`。測ったら 5° に戻す）。この間は `geo_mapper` の上限 15° を超えるので、軌跡合わせが効くまで障害物とマーカーは記録されない。それぞれ「方位 − VIO の yaw」を 10 秒の時定数で平均
 2. 軌跡合わせ: RTK の精度が良い（`h_acc` ≤ 0.20 m）位置が、VIO 上で 2 m 以上の広がりになったら、RTK の軌跡と VIO の軌跡を 2 次元で重ね合わせて θ を求める。いちばん正確なので、これが使えるときは、大きく食い違うコンパスは使わない。止まっても直前の値を保つ（不確かさは 1°/分ずつ増やす）
 3. 進行方向（`course`）: 軌跡合わせができる前や FIX しないとき、GNSS の速度の向きと、同じ 1 秒間に VIO が動いた向きの差から θ を求める。0.3 m/s 以上でほぼまっすぐ動いた測位が 3 回あれば決まる。差を取るので、スマホが進行方向を向いていなくても、横移動でも後退でもよい。GNSS と VIO の速さが合わないときは使わない
 4. 使える値を不確かさの逆数の 2 乗で重み付けして合成
