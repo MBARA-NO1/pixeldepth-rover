@@ -13,7 +13,7 @@
 
 > **スマホとPiの通信は [PHONE_PI_INTERFACE.md](PHONE_PI_INTERFACE.md) で取り決め直しました**（2026-12-04、v0.8 で 2026-12-10 に再変更）。rosbridge（9090番）ではなく、スマホのアプリ自身が [jros2](https://github.com/ihmcrobotics/jros2) で ROS 2 ノードになり、`/phone/pose` などを直接出します（v0.7 までは Pi の `phone_bridge` が WebSocket で受けていました）。時刻のオフセットは Pi 側の `phone_bridge` が推定します。この README の1〜4章にある rosbridge、`/phone/odom`・`/phone/imu`、`sand_mapper_*` の記述は当初の案です。通信と座標の決まりは仕様書が優先します。
 
-### 進捗（2026-12-24 時点、仕様 v0.13）
+### 進捗（2026-12-24 時点、仕様 v0.14）
 
 | 項目 | 状態 |
 |---|---|

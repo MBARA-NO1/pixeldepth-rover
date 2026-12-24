@@ -1,4 +1,4 @@
-# スマホ ⇔ Raspberry Pi インターフェース仕様（v0.13）
+# スマホ ⇔ Raspberry Pi インターフェース仕様（v0.14）
 
 Pixel 6a アプリ（Android 側セッション）と Raspberry Pi 5（ROS 2 Jazzy 側セッション）の取り決めです。
 **両セッションはこのファイルだけを共通の前提とします。** 変更したらバージョンを上げ、末尾の変更履歴に書いてください。
@@ -137,7 +137,7 @@ QoS は特記がなければ RELIABLE・VOLATILE・KEEP_LAST 10（rclpy の既�
 
 ### 4.8 `/phone/geo_transform`
 - スマホの画面の地図を、GPS の位置と方位で表示するためのもの。`phone_map` → ENU の変換（`theta_deg`、`east_m`、`north_m`）を `localizer` が出す
-- 方位は、RTK の軌跡から求めたもの（`trajectory`）があればそれだけを使う（`heading_from_gnss: true`）。まだなければコンパスの値を仮に使い（`false`）、スマホは「仮:コンパス」と表示する。**止まったままでは GPS から方位は求まらない**（RTK FIX で 5 m 以上の移動が必要。6.3）
+- 方位は、RTK の軌跡から求めたもの（`trajectory`）があればそれだけを使い、なければ GNSS の進行方向と VIO の移動の向きの差（`course`、FIX 不要）を使う（どちらも `heading_from_gnss: true`）。まだなければコンパスの値を仮に使い（`false`）、スマホは「仮:コンパス」と表示する。**止まったままでは GPS から方位は求まらない**（RTK FIX なら 2 m 以上、FIX なしなら 0.3 m/s 以上で数秒の移動が必要。6.3）
 - スマホは、`valid` で、3 秒以内に届き、`map_epoch` が今の世代と同じときだけ使う。地図は北が上になり、GPS の軌跡（精度 1.0 m 以内の点）も描く。使えないときは、ローカル座標（起動時の正面が上）の表示に戻る
 - 変わるのは画面の表示だけ。スマホが送る観測とスマホ内の記録ファイルは、これまでどおりローカル座標
 
@@ -270,6 +270,7 @@ mkdir -p ~/ros2_ws/src && ln -s ~/pixeldepth-rover/pi/ros2_ws/src/* ~/ros2_ws/sr
 ---
 
 ## 変更履歴
+- v0.14（2026-12-24）: 移動の向きから方位を求める `course` を追加し、軌跡合わせを 2 m から使う（4.8）。`heading_source` の値が 1 つ増えるだけで、型は変更なし
 - v0.13（2026-12-24）: `/phone/geo_transform`（`GeoTransform`）を追加し、スマホの地図を GPS の位置と方位で表示する（4.8）。既存の型は変更なし
 - v0.12（2026-12-24）: スマホの取り付け高さを 0.40 m から約 0.80 m に変更（`hello` の `mount_height_m`、アプリの床推定が受け付ける高さ 0.65〜1.00 m）。実機の統合の結果を追記。メッセージの型は変更なし
 - v0.11（2026-12-24）: 2 つに分かれていた仕様を統合。スマホ側の v0.8（ROS 2 / jros2）と、Pi 側の v0.8〜v0.10（`rover_gnss`、`rover_localization`、`geo_mapper`）をまとめた。メッセージの型は jros2 側の v0.8 から変更なし。スマホ側の v0.8 で抜けていた 9章を戻し、WebSocket の記述を外した。`antenna_to_camera` は `localizer` のパラメータに訂正（6.4）

@@ -85,8 +85,9 @@ ros2 launch rover_localization localization.launch.py gnss:=false   # GNSS は r
 
 **スマホも使うモード（`mode:=phone`）の方位（θ = `phone_map` の前方向の真北からの方位）の決め方**
 1. コンパス: Pi につないだ WitMotion（車体の方位）を使う。スマホのコンパスは既定で使わない（2026-12-24 から。使うときは `use_phone_compass: true`）。WitMotion が `disturbed` のときも捨てず、不確かさを 20°（`witmotion_disturbed_sigma_deg`）にして使う。この間は `geo_mapper` の上限 15° を超えるので、軌跡合わせが効くまで障害物とマーカーは記録されない。それぞれ「方位 − VIO の yaw」を 10 秒の時定数で平均
-2. 軌跡合わせ: RTK の精度が良い（`h_acc` ≤ 0.20 m）位置が、VIO 上で 5 m 以上の広がりになったら、RTK の軌跡と VIO の軌跡を 2 次元で重ね合わせて θ を求める。いちばん正確なので、これが使えるときは、大きく食い違うコンパスは使わない。止まっても直前の値を保つ（不確かさは 1°/分ずつ増やす）
-3. 使える値を不確かさの逆数の 2 乗で重み付けして合成
+2. 軌跡合わせ: RTK の精度が良い（`h_acc` ≤ 0.20 m）位置が、VIO 上で 2 m 以上の広がりになったら、RTK の軌跡と VIO の軌跡を 2 次元で重ね合わせて θ を求める。いちばん正確なので、これが使えるときは、大きく食い違うコンパスは使わない。止まっても直前の値を保つ（不確かさは 1°/分ずつ増やす）
+3. 進行方向（`course`）: 軌跡合わせができる前や FIX しないとき、GNSS の速度の向きと、同じ 1 秒間に VIO が動いた向きの差から θ を求める。0.3 m/s 以上でほぼまっすぐ動いた測位が 3 回あれば決まる。差を取るので、スマホが進行方向を向いていなくても、横移動でも後退でもよい。GNSS と VIO の速さが合わないときは使わない
+4. 使える値を不確かさの逆数の 2 乗で重み付けして合成
 
 **時刻:** すべて Pi の時計の観測時刻で組み合わせます。スマホは時刻同期で換算済み、GNSS は測位時刻（iTOW）から換算、WitMotion は受信時刻から転送時間 0.05 秒を引いた値です（センサー内部の遅れは未測定）。GNSS と WitMotion は、同じ時刻の VIO が届くまで待ちます。
 
@@ -136,7 +137,7 @@ GeoJSON と info.json は 5 秒ごとに書き直し、CSV と一緒に SD カ�
 - サービスでも操作できます: `ros2 service call /map/start std_srvs/srv/Trigger`、`/map/stop`。状態は `/map/status`（`std_msgs/String` の JSON、latched）
 - 緯度経度の分解能は NAV-PVT の 1e-7°（約 1 cm）
 
-テスト: `cd src/rover_localization && python3 -m pytest test`（ROS なしで動く 54 件）
+テスト: `cd src/rover_localization && python3 -m pytest test`（ROS なしで動く 60 件）
 
 ## GNSS と NTRIP（仕様書 9 章 項目 3）
 
