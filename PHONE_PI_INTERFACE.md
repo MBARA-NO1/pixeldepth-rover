@@ -3,7 +3,7 @@
 Pixel 6a アプリ（Android 側セッション）と Raspberry Pi 5（ROS 2 Jazzy 側セッション）の取り決めです。
 **両セッションはこのファイルだけを共通の前提とします。** 変更したらバージョンを上げ、末尾の変更履歴に書いてください。
 
-- 状態: 通信は ROS 2（スマホ側は jros2）。実機（Pixel 6a）と Pi（rover-d）を研究室の Wi-Fi でつないで確認済み（2026-12-10）。Pi 側の `rover_localization` と `geo_mapper` は実装済み（RTK の軌跡は屋外で確認。障害物・マーカーの地図は、v0.7 までの WebSocket 版のダミーのスマホでのみ確認）。**jros2 のアプリと `rover_localization`・`geo_mapper` を組み合わせた確認はまだ**。Wi-Fi アクセスポイントへの切り替えもまだ（9章）
+- 状態: 通信は ROS 2（スマホ側は jros2）。実機（Pixel 6a）と Pi（rover-d）を研究室の Wi-Fi でつないで確認済み（2026-12-10）。Pi 側の `rover_localization` と `geo_mapper` は実装済み（RTK の軌跡は屋外で確認。障害物・マーカーの地図は、ROS 2 版のダミーのスマホと模擬 GNSS で確認、2026-12-24）。**実機の jros2 のアプリと `rover_localization`・`geo_mapper` を組み合わせた確認はまだ**。Wi-Fi アクセスポイントへの切り替えもまだ（9章）
 - 対象: Pixel 6a アプリ（ARCore Depth / ArUco / 床障害物マップ）、Pi 5（Ubuntu 24.04、ROS 2 Jazzy、simpleRTK2B = u-blox ZED-F9P）
 - 利用環境: 屋外の砂地。スマホは地面から約 0.40 m の高さに固定
 
@@ -226,7 +226,8 @@ QoS は特記がなければ RELIABLE・VOLATILE・KEEP_LAST 10（rclpy の既�
    - [x] `ros2 run phone_bridge dummy_phone`（2026-12-05）。pose 10 Hz、obstacles 2 Hz、時刻同期（localhost で往復 1 ms 以下）、`map_reset`、トラッキング喪失、3 秒のタイムアウトと再接続を確認。自動テストは `colcon test --packages-select phone_bridge`。v0.8 で ROS 2 ノードに書き換えた（2026-12-10）
    - [x] 実機のスマホと `phone_bridge` の接続（2026-12-05、研究室の Wi-Fi 経由。Pi のログで確認）: pose 10.0 Hz、obstacles・markers 約 1.7 Hz、時刻同期の往復 約 5 ms、オフセットのばらつき 1〜2 ms、`map_reset` も反映
    - [x] jros2 のアプリと `phone_bridge` の接続（2026-12-10、研究室の Wi-Fi 経由。結果は 8章）
-   - [ ] jros2 のアプリ（または ROS 2 版の `dummy_phone`）と `rover_localization`・`geo_mapper` を通しで確認する（v0.11 で統合。未確認）
+   - [x] ROS 2 版の `dummy_phone` と `rover_localization`・`geo_mapper` の通し確認（2026-12-24、rover-d、GNSS はノイズのない模擬信号）: 静止（途中で地図リセット）と約 12 m の走行で、障害物とマーカーが正しい位置に出た。座標変換とデータの受け渡しの確認で、精度の確認ではない
+   - [ ] 実機の jros2 のアプリ、実機の GNSS・コンパスと、`rover_localization`・`geo_mapper` の通し確認
 3. [ ] `ublox_dgnss` と `ntrip_client` の起動用 launch ファイルを作る
    - [x] `ros2 launch rover_gnss gnss.launch.py [ntrip:=true]`（2026-12-10。`pi/ros2_ws/src/rover_gnss/`）。NTRIP クライアントは `ublox_dgnss` 一式の `ntrip_client_node` を使う。接続先は Pi の `~/.config/pixeldepth-rover/ntrip.yaml`（リポジトリに入れない）
    - [ ] 受信機での動作確認（`ros-jazzy-ublox-dgnss` のインストールと udev ルールが先。`pi/README.md`）

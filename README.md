@@ -19,7 +19,7 @@
 |---|---|
 | Androidアプリ：Pi連携（仕様書 8章） | 実装済み。v0.8 で jros2（ROS 2）に置き換え、実機と Pi（rover-d、研究室の Wi-Fi）で確認済み（2026-12-10） |
 | Pi：`phone_interfaces`・`phone_bridge`（仕様書 9章 項目1の一部） | 実装済み。v0.8 で `phone_bridge` は時刻同期と生存確認だけになった。ダミーのスマホ（9章 項目2）、自動テスト、実機のスマホ（研究室の Wi-Fi 経由）で確認済み。詳細は [pi/README.md](pi/README.md) |
-| Pi：`rover_localization`・`geo_mapper`（9章 項目1の残り） | 実装済み。RTK の軌跡は屋外で確認。障害物・マーカーの地図はダミーのスマホ（WebSocket 版）でのみ確認。**jros2 のアプリとの組み合わせは未確認** |
+| Pi：`rover_localization`・`geo_mapper`（9章 項目1の残り） | 実装済み。RTK の軌跡は屋外で確認。障害物・マーカーの地図は、ROS 2 版のダミーのスマホと模擬 GNSS で確認（2026-12-24）。**実機の jros2 のアプリとの組み合わせは未確認** |
 | Pi：Wi-Fiアクセスポイント（9章 項目5、`192.168.50.1`） | 切り替えスクリプトと戻す手順は用意済み。**まだ切り替えていません**（研究室の Wi-Fi 以外の経路がないため） |
 | Pi：RTK（9章 項目3） | `f9p_gnss`（`rover_localization`）で屋外の RTK FIX を確認済み（2026-12-17）。`ublox_dgnss` 用の launch は作成済みで、受信機での確認はまだ |
 | Pi：chrony（9章 項目4） | 未着手 |
