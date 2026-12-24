@@ -11,8 +11,8 @@ android {
         applicationId = "jp.chaoscorp.pixeldepth"
         minSdk = 26 // jros2-android
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.2.0"
+        versionCode = 2
+        versionName = "0.3.0"
         // OpenCV (jniLibs) is arm64 only, so other ABIs could not run anyway; keeps jros2's other ABIs out.
         ndk { abiFilters += "arm64-v8a" }
     }

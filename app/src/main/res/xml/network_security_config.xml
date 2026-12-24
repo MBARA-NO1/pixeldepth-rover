@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  The Pi link is ROS 2 (Fast-DDS over UDP), which this setting does not cover; the app makes no
-  HTTP or WebSocket connections any more, so cleartext is off.
+  Only for the Pi's monitor page (http://<Pi>:8080/), shown inside the app. The Pi's address is not
+  fixed, and an address range cannot be given here; MonitorOverlay loads nothing but that page.
 -->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false" />
+    <base-config cleartextTrafficPermitted="true" />
 </network-security-config>

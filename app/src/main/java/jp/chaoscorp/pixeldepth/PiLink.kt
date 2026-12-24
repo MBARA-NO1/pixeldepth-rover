@@ -78,6 +78,8 @@ internal class PiLink(
     @Volatile private var nodeAddress: String? = null
     @Volatile private var piStatus: PiStatus? = null
     @Volatile private var geoFrame: GeoMapFrame? = null
+    /** Lines of /pi/monitor_url: the Pi's web page on each of its addresses. */
+    @Volatile private var monitorUrls: List<String> = emptyList()
     @Volatile private var latestEpoch = 0
     @Volatile private var sentMessages = 0L
     /** Last /phone/time_sync_req: proves the Pi's phone_bridge is running and reaches us. */
@@ -151,7 +153,25 @@ internal class PiLink(
         enabled && it.mapEpoch == latestEpoch && SystemClock.elapsedRealtime() - it.receivedMonoMs <= PI_TIMEOUT_MS
     }
 
-    /** One-line status for the UI. */
+    /** The Pi's monitor page, on the Pi address closest to ours (same subnet). Null until the Pi has sent it. */
+    fun monitorUrl(): String? {
+        val own = nodeAddress?.let(::ipv4Bits) ?: return null
+        return monitorUrls.filter { MONITOR_URL.matches(it) }.maxByOrNull { url ->
+            java.lang.Long.numberOfLeadingZeros((ipv4Bits(url.substringAfter("//").substringBefore(":")) ?: own.inv()) xor own)
+        }
+    }
+
+    private fun ipv4Bits(address: String): Long? =
+        address.split(".").mapNotNull { it.toLongOrNull() }.takeIf { it.size == 4 }?.fold(0L) { acc, v -> (acc shl 8) or (v and 0xFF) }
+
+    fun uiState(): PiUiState {
+        val now = SystemClock.elapsedRealtime()
+        val connected = enabled && nodeAddress != null && now - lastRequestMonoMs <= PI_TIMEOUT_MS
+        val s = piStatus?.takeIf { connected && now - it.receivedMonoMs <= PI_TIMEOUT_MS }
+        return PiUiState(enabled, connected, lastError, s?.rtk, s?.hAccM?.toDouble())
+    }
+
+    /** One-line status for the detail panel. */
     fun statusLine(): String {
         if (!enabled) return "Pi連携: OFF"
         val addr = nodeAddress
@@ -209,7 +229,7 @@ internal class PiLink(
         retryFuture?.cancel(false); retryFuture = null
         pubs = null
         nodeAddress = null; nodeNetwork = null
-        lastRequestMonoMs = 0L; offsetMonoMs = 0L; geoFrame = null
+        lastRequestMonoMs = 0L; offsetMonoMs = 0L; geoFrame = null; monitorUrls = emptyList()
         val n = node ?: return
         node = null
         try { n.close() } catch (e: Throwable) { Log.w(TAG, "node close failed", e) }
@@ -258,6 +278,9 @@ internal class PiLink(
                 receivedMonoMs = SystemClock.elapsedRealtime()
             )
         }, streamQoS())
+        n.createSubscription(ROS2Topic("/pi/monitor_url", std_msgs.String_::class.java), { reader ->
+            monitorUrls = reader.read().getDataAsString().lines().filter { it.isNotBlank() }
+        }, latchedQoS())
         n.createSubscription(ROS2Topic("/phone/geo_transform", phone_interfaces.GeoTransform::class.java), { reader ->
             val g = reader.read()
             geoFrame = if (!g.getValid()) null else GeoMapFrame(
@@ -467,6 +490,8 @@ internal class PiLink(
         private const val ARUCO_DICTIONARY = "DICT_7X7_1000"
 
         /** Like rclpy's default: reliable, volatile, keep last 10. */
+        private val MONITOR_URL = Regex("""http://\d{1,3}(\.\d{1,3}){3}:\d{1,5}/""")
+
         private fun streamQoS() = ROS2QoSProfile().apply {
             reliability(ROS2QoSProfile.Reliability.RELIABLE)
             durability(ROS2QoSProfile.Durability.VOLATILE)

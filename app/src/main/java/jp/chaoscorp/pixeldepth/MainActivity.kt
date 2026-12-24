@@ -17,15 +17,21 @@ import android.os.Bundle
 import android.os.Environment
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
 import android.text.InputType
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import com.google.ar.core.ArCoreApk
 import com.google.ar.core.Config
 import com.google.ar.core.Session
@@ -48,20 +54,23 @@ class MainActivity : Activity() {
     private lateinit var sectorText: TextView
     private lateinit var arucoText: TextView
     private lateinit var obstacleText: TextView
+    private lateinit var nearestText: TextView
+    private lateinit var statusPanel: StatusPanel
+    private lateinit var detailPanel: ScrollView
+    private lateinit var menuButton: Button
+    private lateinit var monitor: MonitorOverlay
+    private var startupError: String? = null
     private lateinit var recordButton: Button
-    private lateinit var calibrationButton: Button
     private lateinit var shareButton: Button
     private lateinit var occupancyMapView: OccupancyMapView
     private lateinit var fullMapContainer: FrameLayout
     private lateinit var fullMapView: OccupancyMapView
     private val geoTrail = GeoTrail()
     private lateinit var fullMapInfoText: TextView
-    private lateinit var geoButton: Button
     private lateinit var geoText: TextView
     private lateinit var geoRecorder: GeoEnvironmentRecorder
     private var latestGeoFiles: GeoRecordingFiles? = null
     private var geoStopping = false
-    private lateinit var piButton: Button
     private lateinit var piText: TextView
     private lateinit var compassTracker: CompassTracker
     private lateinit var piLink: PiLink
@@ -104,6 +113,12 @@ class MainActivity : Activity() {
             @Suppress("DEPRECATION")
             window.navigationBarColor = Color.BLACK
         }
+        // The ARCore session and the Pi link stop when the screen turns off.
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false; isAppearanceLightNavigationBars = false
+        }
         buildInterface()
     }
 
@@ -131,162 +146,184 @@ class MainActivity : Activity() {
         crosshair = CrosshairOverlay(this)
         root.addView(crosshair, FrameLayout.LayoutParams(-1, -1))
 
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(14), dp(18), dp(14))
-            background = roundedPanel(0xCC101820.toInt(), dp(18).toFloat())
-        }
-        header.addView(text("PIXEL DEPTH  /  ARCORE", 12f, 0xFF70E9DC.toInt(), true))
-        header.addView(text("Pixel 6a · Depth API", 12f, 0xFFB7C6CC.toInt(), false).apply {
-            setPadding(0, dp(3), 0, dp(6))
-        })
-        distanceText = text("--.-- m", 38f, Color.WHITE, true).apply {
-            typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
-        }
-        header.addView(distanceText)
-        detailText = text("照準はRaw Depthの測定点 · ArUcoは画角内を自動検出", 12f, 0xFFD0D9DE.toInt(), false).apply {
-            setPadding(0, dp(4), 0, 0)
-        }
-        header.addView(detailText)
-        statusText = text("ARCore 起動待ち", 12f, 0xFF80D7A8.toInt(), true).apply {
-            setPadding(0, dp(8), 0, 0)
-        }
-        header.addView(statusText)
-        poseText = text("VIO X --.- m  前方 --.- m  高さ --.- m  yaw --.-°", 12f, 0xFF9DE7C3.toInt(), true).apply {
-            setPadding(0, dp(7), 0, 0)
-        }
-        header.addView(poseText)
-        sectorText = text("左 --.- m   中央 --.- m   右 --.- m", 14f, 0xFFFFFFFF.toInt(), true).apply {
-            setPadding(0, dp(10), 0, dp(2))
-        }
-        header.addView(sectorText)
-        obstacleText = text("地面障害物: 床推定待ち", 13f, 0xFFFFA040.toInt(), true).apply {
-            setPadding(0, dp(6), 0, 0)
-        }
-        header.addView(obstacleText)
-        geoText = text("GPS/コンパス記録: OFF", 12f, 0xFF8FC8FF.toInt(), true).apply {
-            setPadding(0, dp(6), 0, 0)
-        }
-        header.addView(geoText)
-        piText = text("Pi連携: OFF", 12f, 0xFFC9A8FF.toInt(), true).apply {
-            setPadding(0, dp(4), 0, 0)
-        }
-        header.addView(piText)
-        arucoText = text(if (renderer.arucoAvailable) "ArUco: OpenCV初期化完了 · DICT_7X7_1000" else "ArUco: OpenCV初期化失敗 (Depth測距は継続)", 12f, 0xFFFFD180.toInt(), true).apply {
-            setPadding(0, dp(7), 0, dp(1))
-        }
-        header.addView(arucoText)
-
-        val headerParams = FrameLayout.LayoutParams(-1, -2, Gravity.TOP)
-        headerParams.setMargins(dp(14), dp(38), dp(14), 0)
-        root.addView(header, headerParams)
-
-        val footer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(12), dp(14), dp(14))
-            background = roundedPanel(0xD9101820.toInt(), dp(18).toFloat())
-        }
-        footer.addView(text("タップでRaw Depth照準を移動 · ArUcoは画角内の全マーカーを自動検出", 12f, 0xFFD0D9DE.toInt(), false).apply {
-            gravity = Gravity.CENTER
-            setPadding(0, 0, 0, dp(10))
-        })
-        val buttons = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        recordButton = Button(this).apply {
-            text = "●  録画開始"
-            isAllCaps = false
-            setTextColor(Color.WHITE)
-            textSize = 14f
-            background = roundedPanel(0xFFB43D49.toInt(), dp(12).toFloat())
-            setOnClickListener { toggleRecording() }
-        }
-        shareButton = Button(this).apply {
-            text = "共有"
-            isAllCaps = false
-            textSize = 14f
-            setTextColor(0xFFB8C5CA.toInt())
-            background = roundedPanel(0xFF34434B.toInt(), dp(12).toFloat())
-            isEnabled = false
-            setOnClickListener { shareLatestCapture() }
-        }
-        val buttonParams = LinearLayout.LayoutParams(0, dp(52), 1f).apply {
-            marginEnd = dp(7)
-        }
-        buttons.addView(recordButton, buttonParams)
-        buttons.addView(shareButton, LinearLayout.LayoutParams(0, dp(52), 0.55f).apply {
-            marginStart = dp(7)
-        })
-        footer.addView(buttons)
-        calibrationButton = Button(this).apply {
-            text = "ArUco補正校正を開始"
-            isAllCaps = false
-            setTextColor(Color.WHITE)
-            textSize = 13f
-            background = roundedPanel(0xFF3C6579.toInt(), dp(12).toFloat())
-            setOnClickListener {
-                val start = !renderer.calibrationMode
-                glView.queueEvent { renderer.setCalibrationMode(start) }
-                text = if (start) "校正を停止 (データを収集中)" else "ArUco補正校正を開始"
-                statusText.text = if (start) "画角内のマーカーとRaw Depthを自動対応付けして校正します" else "校正モード停止"
-            }
-        }
-        footer.addView(calibrationButton, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(8) })
         geoRecorder = GeoEnvironmentRecorder(this)
-        geoButton = Button(this).apply {
-            isAllCaps = false
-            setTextColor(Color.WHITE)
-            textSize = 13f
-            setOnClickListener { toggleGeoRecording() }
-        }
-        updateGeoButton()
         compassTracker = CompassTracker(this)
         piLink = PiLink(this, compassTracker, appVersionName())
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         piWanted = prefs.getBoolean(PREF_PI_ENABLED, false)
-        piButton = Button(this).apply {
-            isAllCaps = false
-            setTextColor(Color.WHITE)
-            textSize = 13f
-            setOnClickListener { togglePiLink() }
-            setOnLongClickListener { showPiDomainDialog(); true }
-        }
-        updatePiButton()
-        // GPS log and Pi link share one row so the footer height (and the mini-map margin) is unchanged.
-        val toggleRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        toggleRow.addView(geoButton, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(4) })
-        toggleRow.addView(piButton, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginStart = dp(4) })
-        footer.addView(toggleRow, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(8) })
-        val footerParams = FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM)
-        footerParams.setMargins(dp(14), 0, dp(14), dp(20))
-        root.addView(footer, footerParams)
 
-        // Mini map: camera-centred 5 m window, above the footer. Tap to open fullscreen.
+        // Top to bottom: state + guidance, distances, camera (free, or the detail panel), map, buttons.
+        val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        statusPanel = StatusPanel(this)
+        column.addView(statusPanel, LinearLayout.LayoutParams(-1, -2))
+        column.addView(buildDistanceBar(), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+
+        val middle = FrameLayout(this)
+        detailPanel = buildDetailPanel()
+        middle.addView(detailPanel, FrameLayout.LayoutParams(-1, -2))
+        column.addView(middle, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(6); bottomMargin = dp(6) })
+        showDetails(prefs.getBoolean(PREF_DETAILS, false))
+
         occupancyMapView = OccupancyMapView(this).apply {
             spanMeters = 5f
+            contentDescription = "地図。タップで全画面"
             setOnClickListener { showFullMap(true) }
         }
-        val mapParams = FrameLayout.LayoutParams(dp(185), dp(185), Gravity.END or Gravity.BOTTOM).apply {
-            setMargins(0, 0, dp(14), dp(246)) // clears the footer, including the GPS/compass toggle row
-        }
-        root.addView(occupancyMapView, mapParams)
+        column.addView(occupancyMapView, LinearLayout.LayoutParams(-1, (resources.displayMetrics.heightPixels * 0.27f).toInt()))
+        column.addView(buildButtonBar(), LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(6) })
+        root.addView(column, FrameLayout.LayoutParams(-1, -1))
 
-        root.addView(buildFullMapOverlay(), FrameLayout.LayoutParams(-1, -1))
+        val fullMapColumn = buildFullMapOverlay()
+        root.addView(fullMapContainer, FrameLayout.LayoutParams(-1, -1))
+        monitor = MonitorOverlay(this)
+        root.addView(monitor, FrameLayout.LayoutParams(-1, -1))
+        setMapHeadingUp(prefs.getBoolean(PREF_HEADING_UP, false))
 
         setContentView(root)
+        // Keep the controls clear of the status bar, camera cutout and navigation bar.
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            val b = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            for (v in listOf(column, fullMapColumn, monitor)) v.setPadding(b.left + dp(10), b.top + dp(6), b.right + dp(10), b.bottom + dp(8))
+            insets
+        }
+    }
+
+    private fun buildDistanceBar(): LinearLayout {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = roundedPanel(0xCC101820.toInt(), dp(10).toFloat())
+        }
+        distanceText = text("--.-- m", 26f, Color.WHITE, true)
+        bar.addView(distanceText, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(12) })
+        val right = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        sectorText = text("左 --  中央 --  右 --", 14f, Color.WHITE, true)
+        nearestText = text("障害物: 確認中", 14f, 0xFFFFB366.toInt(), true)
+        right.addView(sectorText)
+        right.addView(nearestText)
+        bar.addView(right, LinearLayout.LayoutParams(0, -2, 1f))
+        return bar
+    }
+
+    /** Measurement internals, hidden unless switched on in the menu. */
+    private fun buildDetailPanel(): ScrollView {
+        val list = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+        }
+        fun line(value: String, color: Int) = text(value, 12f, color, false).also {
+            it.setPadding(0, dp(3), 0, dp(3)); list.addView(it)
+        }
+        statusText = line("ARCore 起動待ち", 0xFF80D7A8.toInt())
+        detailText = line("", 0xFFD0D9DE.toInt())
+        poseText = line("", 0xFF9DE7C3.toInt())
+        obstacleText = line("", 0xFFFFA040.toInt())
+        arucoText = line("", 0xFFFFD180.toInt())
+        piText = line("", 0xFFC9A8FF.toInt())
+        geoText = line(geoRecorder.statusLine(), 0xFF8FC8FF.toInt())
+        return ScrollView(this).apply {
+            background = roundedPanel(0xCC101820.toInt(), dp(10).toFloat())
+            addView(list)
+        }
+    }
+
+    private fun buildButtonBar(): LinearLayout {
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun button(label: String, color: Int, weight: Float, onClick: () -> Unit) = Button(this).apply {
+            text = label; isAllCaps = false; textSize = 14f; setTextColor(Color.WHITE)
+            minWidth = 0; minimumWidth = 0; setPadding(dp(2), 0, dp(2), 0)
+            background = roundedPanel(color, dp(10).toFloat())
+            setOnClickListener { onClick() }
+            bar.addView(this, LinearLayout.LayoutParams(0, -1, weight).apply { if (bar.childCount > 0) marginStart = dp(6) })
+        }
+        recordButton = button("● 録画", 0xFFB43D49.toInt(), 1.2f) { toggleRecording() }
+        shareButton = button("共有", 0xFF34434B.toInt(), 0.8f) { shareLatestCapture() }
+        button("モニター", 0xFF3C6579.toInt(), 1f) { openMonitor() }
+        menuButton = button("メニュー", 0xFF3C6579.toInt(), 1f) { showMenu() }
+        updateShareButton()
+        return bar
+    }
+
+    private fun setMapHeadingUp(on: Boolean) {
+        occupancyMapView.headingUp = on
+        fullMapView.headingUp = on
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(PREF_HEADING_UP, on).apply()
+    }
+
+    private fun showDetails(on: Boolean) {
+        detailPanel.visibility = if (on) View.VISIBLE else View.GONE
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(PREF_DETAILS, on).apply()
+    }
+
+    private fun showMenu() {
+        val details = detailPanel.visibility == View.VISIBLE
+        fun state(on: Boolean) = if (on) "ON" else "OFF"
+        val items = listOf<Pair<String, () -> Unit>>(
+            "Pi連携: ${state(piWanted)}" to { togglePiLink() },
+            "地図の向き: ${if (occupancyMapView.headingUp) "スマホの正面が上" else "北が上"}" to { setMapHeadingUp(!occupancyMapView.headingUp) },
+            "Pi連携のドメイン番号: ${piDomainId()}" to { showPiDomainDialog() },
+            "スマホ単体のGPS/方位記録: ${state(geoRecorder.isActive)}" to { toggleGeoRecording() },
+            "ArUcoマーカーで距離を校正: ${state(renderer.calibrationMode)}" to { toggleCalibration() },
+            "詳細表示: ${state(details)}" to { showDetails(!details) },
+            "地図をリセット…" to { confirmMapReset() }
+        )
+        AlertDialog.Builder(this).setTitle("メニュー（v${appVersionName()}）")
+            .setItems(items.map { it.first }.toTypedArray()) { _, i -> items[i].second() }
+            .setNegativeButton("閉じる", null).show()
+    }
+
+    /** The Pi's web page, with start / stop of the GPS map recording. */
+    private fun openMonitor() {
+        val url = piLink.monitorUrl()
+        if (url != null) monitor.open(url)
+        else notice(if (piWanted) "Piのモニターがまだ見つかりません。上の表示が「Pi 接続中」になってから押してください" else "Pi連携がOFFです。メニューからONにしてください")
+    }
+
+    private fun toggleCalibration() {
+        val start = !renderer.calibrationMode
+        glView.queueEvent { renderer.setCalibrationMode(start) }
+        notice(if (start) "校正を開始しました。マーカーを画面に入れてください" else "校正を停止しました")
+    }
+
+    private fun confirmMapReset() {
+        AlertDialog.Builder(this).setTitle("地図をリセットしますか？")
+            .setMessage("障害物、マーカー、軌跡の表示を消します。GPSの方位も、もう一度動かして決め直しになります。")
+            .setPositiveButton("リセット") { _, _ ->
+                glView.queueEvent { renderer.resetOccupancyMap() }
+                geoTrail.clear()
+                notice("地図をリセットしました")
+            }
+            .setNegativeButton("キャンセル", null).show()
+    }
+
+    /** Short message for the user; the detail panel keeps it until the next measurement. */
+    private fun notice(message: String) {
+        statusText.text = message
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+    }
+
+    /** Activities that run in the background of the screen, shown on the menu button. */
+    private fun updateMenuButton() {
+        val active = when {
+            geoStopping -> "保存中"
+            geoRecorder.isActive -> "GPS記録中"
+            renderer.calibrationMode -> "校正中"
+            else -> null
+        }
+        val label = if (active == null) "メニュー" else "メニュー\n$active"
+        if (menuButton.text.toString() != label) menuButton.text = label
     }
 
     /** Fullscreen map overlay: pinch / buttons to zoom, map reset, close. Hidden until the mini map is tapped. */
-    private fun buildFullMapOverlay(): FrameLayout {
+    private fun buildFullMapOverlay(): LinearLayout {
         fullMapContainer = FrameLayout(this).apply {
             setBackgroundColor(0xF0060A0E.toInt())
-            visibility = android.view.View.GONE
+            visibility = View.GONE
             isClickable = true // swallow touches so the camera view underneath is not retargeted
         }
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), dp(40), dp(10), dp(18))
         }
         fullMapView = OccupancyMapView(this).apply {
             spanMeters = 8f
@@ -307,26 +344,22 @@ class MainActivity : Activity() {
         }
         button("－", 0xFF34434B.toInt(), 0.6f) { fullMapView.zoomBy(1f / 1.4f) }
         button("＋", 0xFF34434B.toInt(), 0.6f) { fullMapView.zoomBy(1.4f) }
-        button("地図リセット", 0xFF7A3B3B.toInt(), 1.2f) {
-            glView.queueEvent { renderer.resetOccupancyMap() }
-            geoTrail.clear()
-            statusText.text = "環境マップ・ArUcoマップ・VIO原点をリセットしました"
-            fullMapInfoText.text = "リセットしました"
-        }
+        button("地図の向き", 0xFF3C6579.toInt(), 1.2f) { setMapHeadingUp(!fullMapView.headingUp) }
         button("閉じる", 0xFF3C6579.toInt(), 1.0f) { showFullMap(false) }
         column.addView(row, LinearLayout.LayoutParams(-1, -2))
         fullMapContainer.addView(column, FrameLayout.LayoutParams(-1, -1))
-        return fullMapContainer
+        return column
     }
 
     private fun showFullMap(show: Boolean) {
-        fullMapContainer.visibility = if (show) android.view.View.VISIBLE else android.view.View.GONE
+        fullMapContainer.visibility = if (show) View.VISIBLE else View.GONE
     }
 
     @Deprecated("Deprecated in Java")
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
-        if (::fullMapContainer.isInitialized && fullMapContainer.visibility == android.view.View.VISIBLE) showFullMap(false)
+        if (::monitor.isInitialized && monitor.isOpen) monitor.close()
+        else if (::fullMapContainer.isInitialized && fullMapContainer.visibility == View.VISIBLE) showFullMap(false)
         else super.onBackPressed()
     }
 
@@ -335,7 +368,7 @@ class MainActivity : Activity() {
         else "ArUco " + snap.markers.joinToString("  ") { m ->
             String.format(Locale.JAPAN, "ID%d: X%+.2f 前%+.2f 高%.2fm (n=%d ±%.2fm)", m.id, m.mapXMeters, m.forwardMeters, m.heightMeters, m.observations, m.spreadMeters)
         }
-        return "${obstacleSummary(snap)}\n$markers"
+        return "橙: 地面の障害物  赤: 高い障害物  緑の線: 走った跡\n${obstacleSummary(snap)}\n$markers"
     }
 
     override fun onResume() {
@@ -345,6 +378,13 @@ class MainActivity : Activity() {
         } else {
             resumeArSession()
         }
+    }
+
+    /** Stays in the guidance line until the camera runs. */
+    private fun showError(message: String) {
+        startupError = message
+        statusText.text = message
+        statusPanel.update(piLink.uiState(), null, null, message)
     }
 
     private fun resumeArSession() {
@@ -361,7 +401,7 @@ class MainActivity : Activity() {
                 val config = created.config
                 if (!created.isDepthModeSupported(Config.DepthMode.AUTOMATIC)) {
                     created.close()
-                    statusText.text = "この端末ではARCore Depthを利用できません"
+                    showError("この端末ではARCoreの深度測定を使えません")
                     return
                 }
                 config.depthMode = Config.DepthMode.AUTOMATIC
@@ -384,9 +424,10 @@ class MainActivity : Activity() {
             glView.queueEvent { renderer.attachSession(current) }
             glView.onResume()
             if (piWanted) startPiLink()
+            startupError = null
             statusText.text = "ARCore VIO開始 · 床推定を待機中"
         } catch (e: Exception) {
-            statusText.text = "起動エラー: ${e.message ?: e.javaClass.simpleName}"
+            showError("起動エラー: ${e.message ?: e.javaClass.simpleName}")
         }
     }
 
@@ -439,7 +480,7 @@ class MainActivity : Activity() {
             if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                 resumeArSession()
             } else {
-                statusText.text = "カメラ権限が必要です"
+                showError("カメラの使用を許可してください")
             }
         }
     }
@@ -467,6 +508,7 @@ class MainActivity : Activity() {
             )
             latestRecording = null
             shareButton.isEnabled = false
+            shareButton.alpha = 0.45f
             recordingStartPending = true
             recordButton.isEnabled = false
             recordButton.text = "準備中..."
@@ -503,36 +545,25 @@ class MainActivity : Activity() {
             geoJson = File(dir, "geo_${stamp}.geojson")
         )
         geoRecorder.start(files, locationPermitted)
-        updateGeoButton()
+        updateMenuButton()
         geoText.text = geoRecorder.statusLine()
-        statusText.text = if (locationPermitted) "GPS/コンパス記録を開始しました" else "位置権限がないため、コンパスとVIOのみ記録します"
+        notice(if (locationPermitted) "GPS/コンパス記録を開始しました" else "位置権限がないため、コンパスとVIOのみ記録します")
     }
 
     private fun stopGeoRecording(message: String) {
         if (!geoRecorder.isActive) return
         geoStopping = true
-        updateGeoButton()
+        updateMenuButton()
         geoRecorder.stop { files ->
             runOnUiThread {
                 geoStopping = false
                 if (files != null && files.all().all { it.exists() }) latestGeoFiles = files
-                updateGeoButton()
+                updateMenuButton()
                 geoText.text = geoRecorder.statusLine()
                 updateShareButton()
-                statusText.text = if (files != null) message else "GPS/コンパス記録の保存に失敗しました"
+                notice(if (files != null) message else "GPS/コンパス記録の保存に失敗しました")
             }
         }
-    }
-
-    private fun updateGeoButton() {
-        val active = geoRecorder.isActive
-        geoButton.isEnabled = !geoStopping
-        geoButton.text = when {
-            geoStopping -> "GPS記録を保存中..."
-            active -> "◉ GPS/方位記録 ON"
-            else -> "○ GPS/方位記録 OFF"
-        }
-        geoButton.background = roundedPanel(if (active) 0xFF2F7A4E.toInt() else 0xFF34434B.toInt(), dp(12).toFloat())
     }
 
     private fun piDomainId(): Int = getSharedPreferences(PREFS, MODE_PRIVATE).getInt(PREF_PI_DOMAIN, PiLink.DEFAULT_DOMAIN_ID)
@@ -540,13 +571,11 @@ class MainActivity : Activity() {
     private fun startPiLink() {
         compassTracker.start(hasLocationPermission())
         piLink.start(piDomainId())
-        updatePiButton()
     }
 
     private fun stopPiLink() {
         piLink.stop()
         compassTracker.stop()
-        updatePiButton()
     }
 
     private fun togglePiLink() {
@@ -554,10 +583,10 @@ class MainActivity : Activity() {
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(PREF_PI_ENABLED, piWanted).apply()
         if (piWanted) {
             startPiLink()
-            statusText.text = "Pi連携を開始: ROS 2 ドメイン${piDomainId()} · 長押しでドメインを変更"
+            notice("Pi連携を開始: ROS 2 ドメイン${piDomainId()}")
         } else {
             stopPiLink()
-            statusText.text = "Pi連携を停止しました"
+            notice("Pi連携を停止しました")
         }
         piText.text = piLink.statusLine()
     }
@@ -575,26 +604,20 @@ class MainActivity : Activity() {
             .setPositiveButton("保存") { _, _ ->
                 val id = input.text.toString().trim().toIntOrNull()
                 if (id == null || id !in 0..101) {
-                    statusText.text = "ROS_DOMAIN_ID は 0〜101 の整数で入力してください"
+                    notice("ROS_DOMAIN_ID は 0〜101 の整数で入力してください")
                     return@setPositiveButton
                 }
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt(PREF_PI_DOMAIN, id).apply()
                 if (piLink.enabled) piLink.start(id)
-                statusText.text = "Pi連携の ROS 2 ドメインを $id に設定しました"
+                notice("Pi連携の ROS 2 ドメインを $id に設定しました")
             }
             .setNeutralButton("既定値に戻す") { _, _ ->
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove(PREF_PI_DOMAIN).apply()
                 if (piLink.enabled) piLink.start(PiLink.DEFAULT_DOMAIN_ID)
-                statusText.text = "Pi連携の ROS 2 ドメインを既定値 ${PiLink.DEFAULT_DOMAIN_ID} に戻しました"
+                notice("Pi連携の ROS 2 ドメインを既定値 ${PiLink.DEFAULT_DOMAIN_ID} に戻しました")
             }
             .setNegativeButton("キャンセル", null)
             .show()
-    }
-
-    private fun updatePiButton() {
-        val on = piWanted
-        piButton.text = if (on) "◉ Pi連携 ON" else "○ Pi連携 OFF"
-        piButton.background = roundedPanel(if (on) 0xFF5B3F8C.toInt() else 0xFF34434B.toInt(), dp(12).toFloat())
     }
 
     private fun appVersionName(): String = try {
@@ -610,6 +633,7 @@ class MainActivity : Activity() {
 
     private fun updateShareButton() {
         shareButton.isEnabled = !renderer.isRecording && shareableFiles().isNotEmpty()
+        shareButton.alpha = if (shareButton.isEnabled) 1f else 0.45f
     }
 
     private fun shareLatestCapture() {
@@ -627,7 +651,7 @@ class MainActivity : Activity() {
             }
             startActivity(Intent.createChooser(intent, "動画・測距・点群・障害物マップ・位置軌跡・GPS/コンパス記録を共有"))
         } catch (e: Exception) {
-            statusText.text = "共有エラー: ${e.message ?: e.javaClass.simpleName}"
+            notice("共有エラー: ${e.message ?: e.javaClass.simpleName}")
         }
     }
 
@@ -639,7 +663,7 @@ class MainActivity : Activity() {
             }
             piText.text = piLink.statusLine()
             val distance = metrics.distanceMeters
-            distanceText.text = if (distance != null) String.format(Locale.JAPAN, "%.3f m", distance) else "--.-- m"
+            distanceText.text = if (distance != null) String.format(Locale.JAPAN, "%.2f m", distance) else "--.-- m"
             val deviation = metrics.deviationMeters
             val rawLabel = metrics.rawDistanceMeters?.let { String.format(Locale.JAPAN, "Raw %.3f m", it) } ?: "Raw --"
             val validationLabel = when {
@@ -684,17 +708,15 @@ class MainActivity : Activity() {
                 if (detected.isNotEmpty()) "ArUco ${detected.size}個: $markerSummary${if (detected.size > 3) " …" else ""} · $model$pairStatus"
                 else "ArUco未検出 · ${renderer.arucoRuntimeDiagnostic} · $model"
             }
-            sectorText.text = String.format(
-                Locale.JAPAN,
-                "左 %s m (%dpx)   中央 %s m (%dpx)   右 %s m (%dpx)",
-                metrics.leftDistanceMeters?.let { String.format(Locale.JAPAN, "%.2f", it) } ?: "--.-", metrics.leftValidPixels,
-                metrics.centerDistanceMeters?.let { String.format(Locale.JAPAN, "%.2f", it) } ?: "--.-", metrics.centerValidPixels,
-                metrics.rightDistanceMeters?.let { String.format(Locale.JAPAN, "%.2f", it) } ?: "--.-", metrics.rightValidPixels
-            )
+            fun meters(v: Float?) = v?.let { String.format(Locale.JAPAN, "%.1fm", it) } ?: "--"
+            sectorText.text = "左 ${meters(metrics.leftDistanceMeters)}  中央 ${meters(metrics.centerDistanceMeters)}  右 ${meters(metrics.rightDistanceMeters)}"
+            nearestText.text = nearestObstacle(metrics)
+            statusPanel.update(piLink.uiState(), geo, p, startupError)
+            updateMenuButton()
             obstacleText.text = obstacleSummary(metrics.occupancySnapshot)
             metrics.occupancySnapshot?.let { snap ->
                 occupancyMapView.updateMap(snap, geo, geoTrail)
-                if (fullMapContainer.visibility == android.view.View.VISIBLE) {
+                if (fullMapContainer.visibility == View.VISIBLE) {
                     fullMapView.updateMap(snap, geo, geoTrail)
                     fullMapInfoText.text = (if (geo != null) String.format(Locale.JAPAN, "緯度 %.7f 経度 %.7f ±%.2f m\n", geo.cameraLat, geo.cameraLon, geo.positionSigmaM) else "") + fullMapInfo(snap)
                 }
@@ -707,9 +729,21 @@ class MainActivity : Activity() {
         runOnUiThread {
             recordingStartPending = false
             recordButton.isEnabled = true
-            recordButton.text = "■  録画停止"
+            recordButton.text = "■ 停止"
             statusText.text = "録画中 · MP4 / 距離 / 点群 / 地面障害物 / 位置軌跡"
         }
+    }
+
+    private fun nearestObstacle(metrics: DistanceMetrics): String {
+        val snap = metrics.occupancySnapshot ?: return "障害物: 確認中"
+        val depthSeen = metrics.leftDistanceMeters != null || metrics.centerDistanceMeters != null || metrics.rightDistanceMeters != null
+        // "none" only when there is depth to see one with
+        if (!depthSeen && snap.obstacles.isEmpty()) return "障害物: 深度待ち（動かすと測れます）"
+        val o = snap.obstacles.minByOrNull { it.distanceMeters } ?: return "障害物なし"
+        val side = when { o.bearingDeg > 5f -> "右"; o.bearingDeg < -5f -> "左"; else -> "正面" }
+        // Without a fitted floor the height is only assumed, so grass or a slope can look like an obstacle.
+        val note = if (snap.ground.fitValid) "" else "（床は推定中）"
+        return String.format(Locale.JAPAN, "障害物 %s %.1fm 高さ%.0fcm%s", side, o.distanceMeters, o.heightMeters * 100f, note)
     }
 
     private fun obstacleSummary(snap: OccupancyMapSnapshot?): String {
@@ -731,10 +765,10 @@ class MainActivity : Activity() {
             latestRecording = files
             recordingStartPending = false
             recordButton.isEnabled = true
-            recordButton.text = "●  録画開始"
+            recordButton.text = "● 録画"
             val saved = files.all().all { it.exists() }
             updateShareButton()
-            statusText.text = if (saved) "保存完了 · 障害物・ArUcoマップCSVを含む8ファイルを共有できます" else "保存ファイルを確認できません"
+            notice(if (saved) "保存完了 · 障害物・ArUcoマップCSVを含む8ファイルを共有できます" else "保存ファイルを確認できません")
         }
     }
 
@@ -742,8 +776,8 @@ class MainActivity : Activity() {
         runOnUiThread {
             recordingStartPending = false
             recordButton.isEnabled = true
-            recordButton.text = if (renderer.isRecording) "■  録画停止" else "●  録画開始"
-            statusText.text = message
+            recordButton.text = if (renderer.isRecording) "■ 停止" else "● 録画"
+            notice(message)
         }
     }
 
@@ -765,6 +799,8 @@ class MainActivity : Activity() {
         private const val CAMERA_PERMISSION_REQUEST = 4102
         private const val LOCATION_PERMISSION_REQUEST = 4103
         private const val PREFS = "pixeldepth"
+        private const val PREF_DETAILS = "show_details"
+        private const val PREF_HEADING_UP = "map_heading_up"
         private const val PREF_PI_ENABLED = "pi_link_enabled"
         private const val PREF_PI_DOMAIN = "pi_link_ros_domain_id"
     }

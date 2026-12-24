@@ -21,7 +21,7 @@ import kotlin.math.sin
 
 /**
  * Camera-centred occupancy map view. With a [GeoMapFrame] from the Pi: north up, GNSS position, heading and track.
- * Without one: the local frame, up = initial camera forward.
+ * Without one: the local frame, up = initial camera forward. [headingUp]: up = where the phone looks.
  * [spanMeters] is the visible width/height. With [interactiveZoom] the user can pinch to zoom.
  */
 class OccupancyMapView @JvmOverloads constructor(
@@ -33,6 +33,8 @@ class OccupancyMapView @JvmOverloads constructor(
     /** Fullscreen mode: pinch zoom, larger labels, obstacle/marker detail. */
     var interactiveZoom = false
     var showDetailLabels = false
+    var headingUp = false
+        set(value) { field = value; invalidate() }
 
     private var snapshot: OccupancyMapSnapshot? = null
     private var geo: GeoMapFrame? = null
@@ -133,7 +135,9 @@ class OccupancyMapView @JvmOverloads constructor(
         val ppc = min(mapDest.width(), mapDest.height()) / spanCells // screen px per cell
         val cx = mapDest.centerX(); val cy = mapDest.centerY()
         val geoFrame = geo
-        val upDeg = geoFrame?.thetaDeg?.toFloat() ?: 0f // screen angle (clockwise) of the local forward axis
+        val baseDeg = geoFrame?.thetaDeg?.toFloat() ?: 0f // local forward axis, clockwise from north (or from itself)
+        val viewDeg = if (headingUp) -(baseDeg + Math.toDegrees(snap.cameraYawRad.toDouble()).toFloat()) else 0f
+        val upDeg = baseDeg + viewDeg // screen angle (clockwise) of the local forward axis
         val ppm = ppc / snap.cellSizeMeters
         val camMapX = snap.minX + snap.cameraCellX * snap.cellSizeMeters
         val camMapF = snap.maxForward - snap.cameraCellY * snap.cellSizeMeters
@@ -157,11 +161,14 @@ class OccupancyMapView @JvmOverloads constructor(
         val gridX = geoFrame?.east(camMapX, camMapF) ?: camMapX.toDouble()
         val gridY = geoFrame?.north(camMapX, camMapF) ?: camMapF.toDouble()
         val reach = spanMeters * max(mapDest.width(), mapDest.height()) / min(mapDest.width(), mapDest.height())
+        val reachPx = reach * ppm
+        val northSave = canvas.save()
+        canvas.rotate(viewDeg, cx, cy)
         for (k in floor(gridX - reach).toInt()..ceil(gridX + reach).toInt()) {
-            val x = cx + ((k - gridX) * ppm).toFloat(); canvas.drawLine(x, mapDest.top, x, mapDest.bottom, gridLinePaint)
+            val x = cx + ((k - gridX) * ppm).toFloat(); canvas.drawLine(x, cy - reachPx, x, cy + reachPx, gridLinePaint)
         }
         for (k in floor(gridY - reach).toInt()..ceil(gridY + reach).toInt()) {
-            val y = cy - ((k - gridY) * ppm).toFloat(); canvas.drawLine(mapDest.left, y, mapDest.right, y, gridLinePaint)
+            val y = cy - ((k - gridY) * ppm).toFloat(); canvas.drawLine(cx - reachPx, y, cx + reachPx, y, gridLinePaint)
         }
 
         // GNSS track
@@ -173,6 +180,7 @@ class OccupancyMapView @JvmOverloads constructor(
             }
             canvas.drawPath(path, trailPaint)
         }
+        canvas.restoreToCount(northSave)
 
         // Ground obstacle labels (fullscreen only)
         if (showDetailLabels) {
@@ -210,16 +218,33 @@ class OccupancyMapView @JvmOverloads constructor(
         val pointerLen = if (showDetailLabels) dp(22f) else dp(14f)
         canvas.drawLine(cx, cy, cx + pointerLen * sin(yaw), cy - pointerLen * cos(yaw), playerLinePaint)
         canvas.drawCircle(cx, cy, dp(4.5f), playerPaint)
+        val provisional = geoFrame != null && !geoFrame.headingFromGnss
+        headingPaint.color = if (provisional) Color.rgb(255, 170, 60) else Color.rgb(0, 225, 255)
+        if (geoFrame != null) drawNorth(canvas, mapDest.right - dp(24f), mapDest.top + dp(26f), viewDeg)
         canvas.restoreToCount(save)
 
         canvas.drawRoundRect(rect, dp(12f), dp(12f), borderPaint)
-        canvas.drawText("地面:${snap.obstacles.size}  ArUco:${snap.markers.size}", dp(10f), labelSize + dp(2f), textPaint)
-        val headingText = if (geoFrame == null) "▲ 初期正面" else "▲ 北 (${geoFrame.headingLabel})"
-        headingPaint.color = if (geoFrame != null && !geoFrame.headingFromGnss) Color.rgb(255, 170, 60) else Color.rgb(0, 225, 255)
+        canvas.drawText("障害物 ${snap.obstacles.size}  マーカー ${snap.markers.size}", dp(10f), labelSize + dp(2f), textPaint)
+        val headingText = when {
+            headingUp -> "▲ スマホの正面"
+            geoFrame == null -> "▲ 初期正面"
+            else -> "▲ 北 (${geoFrame.headingLabel})"
+        }
         canvas.drawText(headingText, width - dp(10f) - headingPaint.measureText(headingText), labelSize + dp(2f), headingPaint)
-        val footer = if (showDetailLabels) String.format(Locale.JAPAN, "%.1fm四方 · 格子1m · ピンチで拡大縮小", spanMeters)
-        else String.format(Locale.JAPAN, "%.0fm四方 · 格子1m · タップで全画面", spanMeters)
+        val footer = if (showDetailLabels) String.format(Locale.JAPAN, "格子1m · 縦横%.1fm · ピンチで拡大縮小", spanMeters)
+        else "格子1m · タップで全画面"
         canvas.drawText(footer, dp(10f), height - dp(7f), textPaint)
+    }
+
+    /** Needle to north; [deg] is the screen angle of north, clockwise from up. */
+    private fun drawNorth(canvas: Canvas, x: Float, y: Float, deg: Float) {
+        val save = canvas.save()
+        canvas.rotate(deg, x, y)
+        canvas.drawPath(Path().apply {
+            moveTo(x, y - dp(15f)); lineTo(x + dp(6f), y + dp(4f)); lineTo(x, y); lineTo(x - dp(6f), y + dp(4f)); close()
+        }, headingPaint)
+        canvas.drawText("北", x - headingPaint.measureText("北") / 2f, y + dp(6f) + headingPaint.textSize, headingPaint)
+        canvas.restoreToCount(save)
     }
 
     private fun dp(value: Float): Float = value * resources.displayMetrics.density
