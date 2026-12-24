@@ -11,6 +11,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/PhoneHello.msg"
   "msg/MapEpoch.msg"
   "msg/CompassHeading.msg"
+  "msg/GeoTransform.msg"
   "msg/GroundEstimate.msg"
   "msg/Obstacle.msg"
   "msg/ObstacleArray.msg"

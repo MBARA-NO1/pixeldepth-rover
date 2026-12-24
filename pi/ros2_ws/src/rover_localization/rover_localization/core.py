@@ -355,6 +355,22 @@ class Aligner:
         self.solution = sol
         return sol
 
+    def display_transform(self):
+        """(theta, sigma, t_e, t_n, from_gnss) for the phone's map, or None. The heading is the
+        GNSS one (trajectory) alone when there is one, else the compass value. The translation is
+        re-anchored so that the camera stays at its estimated position."""
+        sol = self.solution
+        latest = self.vio.latest()
+        if not sol.valid or latest is None:
+            return None
+        from_gnss = math.isfinite(sol.theta_trajectory)
+        theta, sigma = ((sol.theta_trajectory, sol.theta_trajectory_sigma) if from_gnss
+                        else (sol.theta, sol.theta_sigma))
+        _t, r, f, _z, _yaw = latest
+        ae, an = rotate(sol.theta, r, f)
+        be, bn = rotate(theta, r, f)
+        return theta, sigma, sol.t_e + ae - be, sol.t_n + an - bn, from_gnss
+
     def to_world(self, r, f, z, yaw, sol=None):
         """Camera pose in phone_map -> (e, n, u, true heading) with the current solution."""
         sol = sol or self.solution

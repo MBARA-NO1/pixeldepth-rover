@@ -176,3 +176,24 @@ def test_phone_lost():
     drive(al, 4, hacc=1.5, compass=('witmotion', 0.0, 3.0), speed=0.0)
     assert al.solve(4.0).state == 'ok'
     assert al.solve(10.0).state == 'waiting_phone'
+
+
+def test_display_transform_prefers_gnss_heading():
+    # compass 12 deg off: the phone's map gets the RTK-track heading, not the blend
+    al = Aligner(params())
+    drive(al, 60, compass=('phone_compass', 12.0, 10.0))
+    theta, sigma, t_e, t_n, from_gnss = al.display_transform()
+    assert from_gnss and theta == al.solution.theta_trajectory
+    assert wrap180(theta - THETA) == pytest.approx(0.0, abs=0.5) and sigma < 2.0
+    _t, r, f, z, yaw = al.vio.latest()
+    de, dn = rotate(theta, r, f)           # the camera itself does not move
+    e, n, _u, _h = al.to_world(r, f, z, yaw)
+    assert (de + t_e, dn + t_n) == pytest.approx((e, n), abs=1e-9)
+
+
+def test_display_transform_provisional_and_missing():
+    al = Aligner(params())
+    assert al.display_transform() is None
+    drive(al, 20, compass=('phone_compass', 0.0, 10.0), path='still')
+    theta, _sigma, _e, _n, from_gnss = al.display_transform()
+    assert not from_gnss and theta == al.solution.theta
