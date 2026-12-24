@@ -64,6 +64,7 @@ class LocalizerNode(Node):
         self._use_witmotion = p('use_witmotion', True).value
         self._use_phone = p('use_phone_compass', True).value
         self._wit_sigma = p('witmotion_sigma_deg', 5.0).value
+        self._wit_disturbed_sigma = p('witmotion_disturbed_sigma_deg', 20.0).value
         self._phone_min_sigma = p('phone_compass_min_sigma_deg', 10.0).value
         self._phone_min_status = p('phone_compass_min_status', 2).value
         self._decl = p('declination_deg', -8.4).value
@@ -169,11 +170,14 @@ class LocalizerNode(Node):
                                   max(acc, self._phone_min_sigma), msg.vio_yaw_deg)
 
     def _on_witmotion(self, msg):
-        if not self._use_witmotion or msg.disturbed or not math.isfinite(msg.true_heading_deg):
+        if not self._use_witmotion or not math.isfinite(msg.true_heading_deg):
+            return
+        sigma = self._wit_disturbed_sigma if msg.disturbed else self._wit_sigma
+        if sigma <= 0:      # disturbed readings switched off
             return
         camera_heading = msg.true_heading_deg + self._params.camera_yaw_on_body_deg
         self._aligner.add_compass('witmotion', stamp_s(msg.header.stamp), camera_heading,
-                                  self._wit_sigma)
+                                  sigma)
 
     def _on_fix(self, msg):
         if msg.status.status < NavSatStatus.STATUS_FIX or not math.isfinite(msg.latitude):
