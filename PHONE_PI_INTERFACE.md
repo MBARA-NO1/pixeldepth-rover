@@ -149,6 +149,7 @@ QoS は特記がなければ RELIABLE・VOLATILE・KEEP_LAST 10（rclpy の既�
 - Pi は `/phone/time_sync_resp` を使い、往復時間（RTT）が最も小さかった直近 N 回のサンプルから、次の式でオフセットを推定する：
   `offset_ns = (pi_t1 + pi_t2) / 2 − phone_mono_ns`（`pi_t2` は受信時刻）
 - スマホの観測時刻を Pi の時刻に直すときは `t_pi = phone_mono_ns + offset_ns`。v0.8 からはスマホが `/phone/time_offset` を購読して自分で直し、`header.stamp` に入れる
+- 統合は Pi 側で、観測時刻どうしを合わせて行う。GNSS は受信時刻ではなく受信機の測位時刻（iTOW）を Pi の時計に直して使う。スマホのデータは約 0.12 秒遅れて届くので、GNSS とコンパスは、同じ時刻の VIO が届くまで待って組み合わせる
 - 推定したオフセットとばらつきを `/phone/time_offset` に出し、目標は ±10 ms 以内とする。実測は研究室の Wi-Fi で ±1〜5 ms（2026-12-10）
 
 ---

@@ -88,6 +88,8 @@ ros2 launch rover_localization localization.launch.py gnss:=false   # GNSS は r
 2. 軌跡合わせ: RTK の精度が良い（`h_acc` ≤ 0.20 m）位置が、VIO 上で 5 m 以上の広がりになったら、RTK の軌跡と VIO の軌跡を 2 次元で重ね合わせて θ を求める。いちばん正確なので、これが使えるときは、大きく食い違うコンパスは使わない。止まっても直前の値を保つ（不確かさは 1°/分ずつ増やす）
 3. 使える値を不確かさの逆数の 2 乗で重み付けして合成
 
+**時刻:** すべて Pi の時計の観測時刻で組み合わせます。スマホは時刻同期で換算済み、GNSS は測位時刻（iTOW）から換算、WitMotion は受信時刻から転送時間 0.05 秒を引いた値です（センサー内部の遅れは未測定）。GNSS と WitMotion は、同じ時刻の VIO が届くまで待ちます。
+
 **位置:** θ が決まったら、GNSS（アンテナ位置＋レバーアーム = カメラ位置）で最初の位置を決め、その後は VIO の動きで進めます。RTK FIX ならすぐ補正します。FIX 以外は、止まっていても数 m ゆっくり流れ、`h_acc` が 5 cm と出ることもある（2026-12-24 に実測）ので、不確かさを 1.5 m 以上とみなし（`unfixed_min_sigma_m`）、今の推定より明らかに精度が良いときか、1 m 以上動いたときだけ弱く補正します。10 m 以上のずれが 30 回続いたら GNSS から決め直します。GNSS が途切れたら、その値を保って VIO だけで進みます（`state: vio_only`）。
 
 | 出力 | 型 | 内容 |
@@ -134,7 +136,7 @@ GeoJSON と info.json は 5 秒ごとに書き直し、CSV と一緒に SD カ�
 - サービスでも操作できます: `ros2 service call /map/start std_srvs/srv/Trigger`、`/map/stop`。状態は `/map/status`（`std_msgs/String` の JSON、latched）
 - 緯度経度の分解能は NAV-PVT の 1e-7°（約 1 cm）
 
-テスト: `cd src/rover_localization && python3 -m pytest test`（ROS なしで動く 52 件）
+テスト: `cd src/rover_localization && python3 -m pytest test`（ROS なしで動く 54 件）
 
 ## GNSS と NTRIP（仕様書 9 章 項目 3）
 
