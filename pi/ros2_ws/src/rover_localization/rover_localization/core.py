@@ -15,8 +15,10 @@ Heading (theta) sources, combined by inverse variance:
 - "trajectory": the RTK track of the camera (antenna + lever arm) fitted to the VIO track
   (2D rotation + translation). Needs RTK FIX (traj_max_hacc_m) and some travel (traj_min_span_m).
   Once found it is kept, with a slowly growing uncertainty, when the rover stops.
+- "course": direction of travel from the GNSS velocity minus the direction of travel in the VIO.
+  Works without RTK FIX, from the first metres; the phone may face any way relative to the travel.
 - compasses ("witmotion", "phone_compass"): each observation gives theta = heading - vio_yaw;
-  each source is a circular exponential average. When the trajectory is available, a compass
+  each source is a circular exponential average. When one of the above is available, a compass
   that disagrees by more than gate_sigma is left out.
 Translation: the camera position is carried by the VIO and corrected by GNSS: at once with RTK FIX,
 weakly and only after some travel without it (see Aligner._update_position).
@@ -58,8 +60,13 @@ class Params:
     compass_stale_s: float = 2.0
     traj_window_s: float = 120.0
     traj_max_hacc_m: float = 0.20
-    traj_min_span_m: float = 5.0
-    traj_min_pairs: int = 10
+    traj_min_span_m: float = 2.0
+    traj_min_pairs: int = 4
+    course_min_speed_mps: float = 0.3
+    course_speed_noise_mps: float = 0.1
+    course_max_turn_deg: float = 20.0
+    course_tau_s: float = 30.0
+    course_min_count: int = 3
     traj_hold_drift_deg_per_min: float = 1.0
     gate_sigma: float = 3.0
     pos_max_hacc_m: float = 10.0
@@ -172,6 +179,8 @@ class Solution:
     heading_source: str = ''
     theta_trajectory: float = math.nan
     theta_trajectory_sigma: float = math.nan
+    theta_course: float = math.nan         # only while there is no trajectory
+    theta_course_sigma: float = math.nan
     trajectory_span: float = math.nan
     theta_by_source: dict = field(default_factory=dict)
     t_e: float = math.nan
@@ -193,6 +202,10 @@ class Aligner:
         self.pairs = deque()
         self._pending = deque()
         self._pending_compass = deque(maxlen=1000)
+        self._pending_course = deque(maxlen=50)
+        self._course = HeadingFilter(self.p.course_tau_s, math.inf)
+        self._course_n = 0
+        self._course_t = None
         self._held_traj = None     # (t, theta, sigma) of the last trajectory fit
         self._new_pairs = deque(maxlen=30)   # not yet used for the position
         self._pos = None           # camera (e, n, u), VIO (r, f, z) there, sigma, t of the last GNSS
@@ -221,6 +234,33 @@ class Aligner:
         fixed: RTK FIX, i.e. hacc can be trusted."""
         if math.isfinite(hacc) and hacc > 0:
             self._pending.append((t, e, n, u, hacc, fixed))
+
+    def add_course(self, t, speed_mps, course_deg):
+        """GNSS velocity: speed and direction of travel (true, clockwise)."""
+        if math.isfinite(course_deg) and speed_mps >= self.p.course_min_speed_mps:
+            self._pending_course.append((t, speed_mps, course_deg))
+
+    def _pair_course(self, now):
+        half = 0.5
+        while self._pending_course:
+            t, speed, course = self._pending_course[0]
+            last = self.vio.last_t
+            if last is not None and t + half > last and now - t < half + self.p.gnss_pair_wait_s:
+                break   # VIO for this time may still come
+            self._pending_course.popleft()
+            s = [self.vio.at(t + d, 0.0) for d in (-half, 0.0, half)]
+            if None in s or self.vio.t[0] > t - half:
+                continue
+            a, b = ((q[0] - p[0], q[1] - p[1]) for p, q in zip(s, s[1:]))
+            v = math.hypot(a[0] + b[0], a[1] + b[1]) / (2 * half)
+            turn = wrap180(math.degrees(math.atan2(*b) - math.atan2(*a)))
+            if abs(v - speed) > 0.3 * speed + 0.1 or abs(turn) > self.p.course_max_turn_deg:
+                continue   # GNSS and VIO do not see the same motion, or turning
+            vio_course = math.degrees(math.atan2(a[0] + b[0], a[1] + b[1]))
+            sigma = math.degrees(math.atan2(self.p.course_speed_noise_mps, speed))
+            self._course.add(t, wrap180(course - vio_course), max(3.0, sigma))
+            self._course_n += 1
+            self._course_t = t
 
     def _pair_compass(self, now):
         last = self.vio.last_t
@@ -344,6 +384,7 @@ class Aligner:
     # ---- solve -------------------------------------------------------------------------------
     def solve(self, now):
         self._pair_compass(now)
+        self._pair_course(now)
         self._pair_pending(now)
         sol = Solution()
         prev = self.solution
@@ -355,22 +396,36 @@ class Aligner:
         guess = prev.theta if math.isfinite(prev.theta) else None
         theta_t, sigma_t, span = self._trajectory(now, guess)
         sol.trajectory_span = span
-        if theta_t is not None:
+        if self._held_traj is not None:
+            t0, theta_h, sigma0 = self._held_traj
+            sigma_h = sigma0 + self.p.traj_hold_drift_deg_per_min * (now - t0) / 60.0
+            # a short new track does not replace a better earlier one that agrees with it
+            if theta_t is None or (sigma_t > sigma_h and abs(wrap180(theta_t - theta_h))
+                                   <= self.p.gate_sigma * math.hypot(sigma_t, sigma_h)):
+                theta_t, sigma_t = theta_h, sigma_h
+            else:
+                self._held_traj = (now, theta_t, sigma_t)
+        elif theta_t is not None:
             self._held_traj = (now, theta_t, sigma_t)
-        elif self._held_traj is not None:
-            t0, theta_t, sigma0 = self._held_traj
-            sigma_t = sigma0 + self.p.traj_hold_drift_deg_per_min * (now - t0) / 60.0
         cands = {}
         if theta_t is not None:
             sol.theta_trajectory, sol.theta_trajectory_sigma = theta_t, sigma_t
             cands['trajectory'] = (theta_t, sigma_t)
+        if self._course_n >= self.p.course_min_count:
+            v = self._course.value(now)
+            sigma_c = v[1] + self.p.traj_hold_drift_deg_per_min * max(0.0, now - self._course_t) / 60
+            sol.theta_by_source['course'] = v[0]
+            if theta_t is None:
+                sol.theta_course, sol.theta_course_sigma = v[0], sigma_c
+                cands['course'] = (v[0], sigma_c)
+        ref = next(iter(cands.values()), None)
         for name, filt in sorted(self.compasses.items()):
             v = filt.value(now)
             if v is None:
                 continue
             sol.theta_by_source[name] = v[0]
-            if theta_t is not None and abs(wrap180(v[0] - theta_t)) > \
-                    self.p.gate_sigma * math.hypot(v[1], sigma_t):
+            if ref is not None and abs(wrap180(v[0] - ref[0])) > \
+                    self.p.gate_sigma * math.hypot(v[1], ref[1]):
                 continue
             cands[name] = v
         if cands:
@@ -402,15 +457,16 @@ class Aligner:
 
     def display_transform(self):
         """(theta, sigma, t_e, t_n, from_gnss) for the phone's map, or None. The heading is the
-        GNSS one (trajectory) alone when there is one, else the compass value. The translation is
+        GNSS one (trajectory, else course) alone when there is one, else the compass value. The translation is
         re-anchored so that the camera stays at its estimated position."""
         sol = self.solution
         latest = self.vio.latest()
         if not sol.valid or latest is None:
             return None
-        from_gnss = math.isfinite(sol.theta_trajectory)
-        theta, sigma = ((sol.theta_trajectory, sol.theta_trajectory_sigma) if from_gnss
-                        else (sol.theta, sol.theta_sigma))
+        gnss = [(t, s) for t, s in ((sol.theta_trajectory, sol.theta_trajectory_sigma),
+                                    (sol.theta_course, sol.theta_course_sigma)) if math.isfinite(t)]
+        from_gnss = bool(gnss)
+        theta, sigma = gnss[0] if gnss else (sol.theta, sol.theta_sigma)
         _t, r, f, _z, _yaw = latest
         ae, an = rotate(sol.theta, r, f)
         be, bn = rotate(theta, r, f)

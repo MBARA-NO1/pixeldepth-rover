@@ -266,3 +266,50 @@ def test_compass_waits_for_the_vio_of_its_time():
             al.solve(t)
     sol = al.solve(5.9)
     assert sol.theta_by_source['witmotion'] == pytest.approx(30.0, abs=0.3)
+
+
+def travel(al, seconds, vio_dir, yaw, theta=THETA, speed=0.5, t0=0.0, noise=0.05, vio_scale=1.0):
+    """Straight travel along vio_dir (deg, in phone_map) with the phone facing yaw; float GNSS."""
+    rng = random.Random(4)
+    a, b = math.radians(vio_dir), math.radians(theta + vio_dir)
+    for k in range(int(seconds * 10)):
+        t = t0 + k / 10.0
+        d = vio_scale * speed * (t - t0)
+        al.add_vio(t, d * math.sin(a), d * math.cos(a), 0.4, yaw)
+        al.add_compass('witmotion', t, theta + yaw + 115.0, 20.0)      # mounted the wrong way
+        if k % 10 == 0:
+            ve = speed * math.sin(b) + rng.gauss(0, noise)
+            vn = speed * math.cos(b) + rng.gauss(0, noise)
+            al.add_course(t, math.hypot(ve, vn), math.degrees(math.atan2(ve, vn)))
+            al.add_gnss(t, 0.0, 0.0, 0.0, 2.0, fixed=False)
+        if k % 5 == 0:
+            al.solve(t)
+    return al.solve(t0 + seconds)
+
+
+@pytest.mark.parametrize('vio_dir,yaw', [(0.0, 0.0), (90.0, 0.0), (180.0, 0.0), (-40.0, 70.0)])
+def test_course_gives_heading_without_fix(vio_dir, yaw):
+    # forward, sideways, reversing, phone turned away from the travel
+    al = Aligner()
+    sol = travel(al, 8, vio_dir, yaw)
+    assert sol.heading_source == 'course' and math.isnan(sol.theta_trajectory)
+    assert wrap180(sol.theta - THETA) == pytest.approx(0.0, abs=5.0)
+    theta, _s, _e, _n, from_gnss = al.display_transform()
+    assert from_gnss and theta == sol.theta_course
+
+
+def test_course_not_used_when_vio_and_gnss_disagree_or_still():
+    assert travel(Aligner(), 8, 0.0, 0.0, vio_scale=0.0).heading_source == 'witmotion'
+    assert travel(Aligner(), 8, 0.0, 0.0, speed=0.05, noise=0.02).heading_source == 'witmotion'
+
+
+def test_two_metres_with_fix_are_enough_and_do_not_replace_a_better_track():
+    al = Aligner(params())
+    drive(al, 6, hacc=0.014, gnss_noise=0.01)
+    assert abs(wrap180(al.solution.theta_trajectory - THETA)) < 2.0
+    al = Aligner(params(traj_window_s=20))
+    drive(al, 40, hacc=0.014, gnss_noise=0.005)
+    good = al.solution.theta_trajectory_sigma
+    for k in range(400):    # stop until the long track has left the window
+        al.add_vio(40.1 + k / 10.0, *al.vio.latest()[1:])
+    assert al.solve(80.0).theta_trajectory_sigma < good + 1.0

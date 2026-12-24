@@ -31,7 +31,8 @@ localizer:
     phone_compass_min_status: 2          # Android SENSOR_STATUS_ACCURACY_MEDIUM or better
     declination_deg: -8.4                # when the phone sends no true heading
     trajectory_max_hacc_m: 0.20          # track alignment: RTK FIX only, and this accurate
-    trajectory_min_span_m: 5.0
+    trajectory_min_span_m: 2.0
+    course_min_speed_mps: 0.3            # heading from the direction of travel (also without FIX)
     trajectory_window_s: 120.0
     position_max_hacc_m: 10.0
     unfixed_min_sigma_m: 1.5             # without RTK FIX hAcc is not trusted below this

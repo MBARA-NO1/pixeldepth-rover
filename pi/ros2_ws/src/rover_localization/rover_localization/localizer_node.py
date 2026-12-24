@@ -55,7 +55,8 @@ class LocalizerNode(Node):
             antenna_to_camera=tuple(p('antenna_to_camera', [0.0, 0.0, 0.0]).value),
             camera_yaw_on_body_deg=p('camera_yaw_on_body_deg', 0.0).value,
             traj_max_hacc_m=p('trajectory_max_hacc_m', 0.20).value,
-            traj_min_span_m=p('trajectory_min_span_m', 5.0).value,
+            traj_min_span_m=p('trajectory_min_span_m', 2.0).value,
+            course_min_speed_mps=p('course_min_speed_mps', 0.3).value,
             traj_window_s=p('trajectory_window_s', 120.0).value,
             pos_max_hacc_m=p('position_max_hacc_m', 10.0).value,
             unfixed_min_sigma_m=p('unfixed_min_sigma_m', 1.5).value,
@@ -207,6 +208,9 @@ class LocalizerNode(Node):
 
     def _on_gnss_status(self, msg):
         self._gnss_status = (msg, time.monotonic())
+        if msg.rtk != 'none':
+            self._aligner.add_course(stamp_s(msg.header.stamp), msg.ground_speed_mps,
+                                     msg.heading_motion_deg)
         if self._held_fix is not None and self._held_fix[0] == stamp_s(msg.header.stamp):
             self._aligner.add_gnss(*self._held_fix, fixed=msg.rtk == 'fixed')
             self._held_fix = None
@@ -230,7 +234,8 @@ class LocalizerNode(Node):
         if d is not None and self._frame is not None:
             g.valid = True
             g.theta_deg, g.theta_sigma_deg, g.east_m, g.north_m, g.heading_from_gnss = d
-            g.heading_source = 'trajectory' if g.heading_from_gnss else sol.heading_source
+            g.heading_source = (sol.heading_source if not g.heading_from_gnss else
+                                'trajectory' if math.isfinite(sol.theta_trajectory) else 'course')
             g.position_sigma_m, g.gnss_age_s = sol.position_sigma, sol.gnss_age
             g.datum_lat_deg, g.datum_lon_deg = self._frame.lat_deg, self._frame.lon_deg
             _t, r, f, z, yaw = self._aligner.vio.latest()
