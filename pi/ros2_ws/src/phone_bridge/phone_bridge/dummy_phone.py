@@ -140,7 +140,7 @@ class DummyPhone(Node):
     def hello(self, seq):
         m = self._common('hello', seq, lag_ns=0)
         m.update({'device': 'dummy_phone', 'app_version': 'dummy-1',
-                  'config': {'mount_height_m': 0.40, 'map_cell_m': 0.10,
+                  'config': {'mount_height_m': 0.80, 'map_cell_m': 0.10,
                              'aruco_dictionary': 'DICT_7X7_1000', 'aruco_side_m': 0.20,
                              'max_mapping_range_m': RANGE_M}})
         return m
@@ -152,12 +152,12 @@ class DummyPhone(Node):
         m['t_source'] = 'arcore'
         m['tracking'] = tracking
         m['local'] = ({'x_m': round(self.x, 4), 'forward_m': round(self.fwd, 4),
-                       'height_m': 0.40, 'yaw_deg': round(self.yaw, 3)} if tracking else None)
+                       'height_m': 0.80, 'yaw_deg': round(self.yaw, 3)} if tracking else None)
         true = (self.heading_offset + self.yaw) % 360.0
         m['compass'] = None if self.no_compass else {
             'true_heading_deg': round(true, 2), 'magnetic_heading_deg': round((true + 7.5) % 360, 2),
             'declination_deg': -7.5, 'accuracy_deg': 10.0, 'status': 3, 'pitch_deg': -15.0}
-        m['ground'] = ({'fit_valid': True, 'camera_height_m': 0.41, 'slope_deg': 1.2,
+        m['ground'] = ({'fit_valid': True, 'camera_height_m': 0.81, 'slope_deg': 1.2,
                         'fit_age_ms': 120, 'source': 'RANSAC'} if tracking else None)
         return m
 

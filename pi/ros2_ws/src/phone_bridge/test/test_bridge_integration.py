@@ -95,7 +95,7 @@ def test_stream_epoch_and_time_sync(system):
 
     # hello (latched), connected true while the phone answers
     assert m['phone/hello'][-1][1].device == 'dummy_phone'
-    assert math.isclose(m['phone/hello'][-1][1].mount_height_m, 0.40)
+    assert math.isclose(m['phone/hello'][-1][1].mount_height_m, 0.80)
     assert [b.data for _, b in m['phone/connected']][:2] == [False, True]
 
     # pose: only while tracking (about 10 Hz * 6 s minus 0.6 s)
@@ -105,7 +105,7 @@ def test_stream_epoch_and_time_sync(system):
     assert any(not c.tracking and math.isnan(c.vio_yaw_deg) for _, c in m['phone/compass_heading'])
     assert len(m['phone/ground']) == n_pose
     p = m['phone/pose'][5][1]
-    assert p.header.frame_id == 'phone_map' and math.isclose(p.pose.position.z, 0.40)
+    assert p.header.frame_id == 'phone_map' and math.isclose(p.pose.position.z, 0.80)
     # the dummy turns right (clockwise) -> ROS yaw negative, y (left) negative
     _, mid_pose = m['phone/pose'][len(m['phone/pose']) // 2]
     yaw_ros = 2 * math.atan2(mid_pose.pose.orientation.z, mid_pose.pose.orientation.w)
