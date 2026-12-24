@@ -84,7 +84,7 @@ ros2 launch rover_localization localization.launch.py gnss:=false   # GNSS は r
 - `antenna_offset`: ローバーの基準点から見たアンテナの位置（前・右・上、m）
 
 **スマホも使うモード（`mode:=phone`）の方位（θ = `phone_map` の前方向の真北からの方位）の決め方**
-1. コンパス: WitMotion（車体の方位）とスマホのコンパス（カメラの視線方位）。それぞれ「方位 − VIO の yaw」を 10 秒の時定数で平均
+1. コンパス: Pi につないだ WitMotion（車体の方位）を使う。スマホのコンパスは既定で使わない（2026-12-24 から。使うときは `use_phone_compass: true`）。WitMotion が `disturbed` のときも捨てず、不確かさを 20°（`witmotion_disturbed_sigma_deg`）にして使う。この間は `geo_mapper` の上限 15° を超えるので、軌跡合わせが効くまで障害物とマーカーは記録されない。それぞれ「方位 − VIO の yaw」を 10 秒の時定数で平均
 2. 軌跡合わせ: RTK の精度が良い（`h_acc` ≤ 0.20 m）位置が、VIO 上で 5 m 以上の広がりになったら、RTK の軌跡と VIO の軌跡を 2 次元で重ね合わせて θ を求める。いちばん正確なので、これが使えるときは、大きく食い違うコンパスは使わない。止まっても直前の値を保つ（不確かさは 1°/分ずつ増やす）
 3. 使える値を不確かさの逆数の 2 乗で重み付けして合成
 
