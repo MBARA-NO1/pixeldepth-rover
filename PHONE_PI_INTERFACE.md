@@ -1,11 +1,11 @@
-# スマホ ⇔ Raspberry Pi インターフェース仕様（v0.11）
+# スマホ ⇔ Raspberry Pi インターフェース仕様（v0.12）
 
 Pixel 6a アプリ（Android 側セッション）と Raspberry Pi 5（ROS 2 Jazzy 側セッション）の取り決めです。
 **両セッションはこのファイルだけを共通の前提とします。** 変更したらバージョンを上げ、末尾の変更履歴に書いてください。
 
-- 状態: 通信は ROS 2（スマホ側は jros2）。実機（Pixel 6a）と Pi（rover-d）を研究室の Wi-Fi でつないで確認済み（2026-12-10）。Pi 側の `rover_localization` と `geo_mapper` は実装済み（RTK の軌跡は屋外で確認。障害物・マーカーの地図は、ROS 2 版のダミーのスマホと模擬 GNSS で確認、2026-12-24）。**実機の jros2 のアプリと `rover_localization`・`geo_mapper` を組み合わせた確認はまだ**。Wi-Fi アクセスポイントへの切り替えもまだ（9章）
+- 状態: 通信は ROS 2（スマホ側は jros2）。実機（Pixel 6a）と Pi（rover-d）を研究室の Wi-Fi でつないで確認済み（2026-12-10）。Pi 側の `rover_localization` と `geo_mapper` は実装済み（RTK の軌跡は屋外で確認。障害物・マーカーの地図は、ROS 2 版のダミーのスマホと模擬 GNSS で確認、2026-12-24）。実機のアプリ（Pixel 10a）・GNSS・コンパスとの統合は、静止状態で動作を確認（2026-12-24）。**走行での精度と、実機での障害物・マーカーの地図の確認はまだ**。Wi-Fi アクセスポイントへの切り替えもまだ（9章）
 - 対象: Pixel 6a アプリ（ARCore Depth / ArUco / 床障害物マップ）、Pi 5（Ubuntu 24.04、ROS 2 Jazzy、simpleRTK2B = u-blox ZED-F9P）
-- 利用環境: 屋外の砂地。スマホは地面から約 0.40 m の高さに固定
+- 利用環境: 屋外の砂地。スマホは地面から約 0.80 m の高さに固定（2026-12-24 に 0.40 m から変更。実測値が決まったら直す）
 
 ---
 
@@ -99,7 +99,7 @@ QoS は特記がなければ RELIABLE・VOLATILE・KEEP_LAST 10（rclpy の既�
 座標はすべて `phone_map`（6.1、REP-103: x = 前、y = 左、z = 上）。スマホのローカル座標（x = 右、forward）からの変換はスマホが行う（`x_ros = forward`、`y_ros = −x`。yaw は時計回り → 反時計回り）。
 
 ### 4.1 `/phone/hello`
-- `device`（`Build.MODEL`）、`app_version`、`mount_height_m`（0.40）、`map_cell_m`（0.10）、`aruco_dictionary`（`DICT_7X7_1000`）、`aruco_side_m`（0.20）、`max_mapping_range_m`（3.5）
+- `device`（`Build.MODEL`）、`app_version`、`mount_height_m`（0.80）、`map_cell_m`（0.10）、`aruco_dictionary`（`DICT_7X7_1000`）、`aruco_side_m`（0.20）、`max_mapping_range_m`（3.5）
 - `config_json`: 同じ設定の JSON。型を変えずに設定を足すときはここに入れる
 
 ### 4.2 `/phone/pose`、`/phone/compass_heading`、`/phone/ground`
@@ -227,7 +227,8 @@ QoS は特記がなければ RELIABLE・VOLATILE・KEEP_LAST 10（rclpy の既�
    - [x] 実機のスマホと `phone_bridge` の接続（2026-12-05、研究室の Wi-Fi 経由。Pi のログで確認）: pose 10.0 Hz、obstacles・markers 約 1.7 Hz、時刻同期の往復 約 5 ms、オフセットのばらつき 1〜2 ms、`map_reset` も反映
    - [x] jros2 のアプリと `phone_bridge` の接続（2026-12-10、研究室の Wi-Fi 経由。結果は 8章）
    - [x] ROS 2 版の `dummy_phone` と `rover_localization`・`geo_mapper` の通し確認（2026-12-24、rover-d、GNSS はノイズのない模擬信号）: 静止（途中で地図リセット）と約 12 m の走行で、障害物とマーカーが正しい位置に出た。座標変換とデータの受け渡しの確認で、精度の確認ではない
-   - [ ] 実機の jros2 のアプリ、実機の GNSS・コンパスと、`rover_localization`・`geo_mapper` の通し確認
+   - [x] 実機の jros2 のアプリ（Pixel 10a）・GNSS・コンパスと `localizer` の同時動作（2026-12-24、静止、RTK は float）。方位は ±30° で、`geo_mapper` は精度不足のデータを捨てるため地図は空。記録は `docs/field_tests/2026-12-24.md`
+   - [ ] 同じ構成で、RTK FIX での走行と、障害物・マーカーの地図
 3. [ ] `ublox_dgnss` と `ntrip_client` の起動用 launch ファイルを作る
    - [x] `ros2 launch rover_gnss gnss.launch.py [ntrip:=true]`（2026-12-10。`pi/ros2_ws/src/rover_gnss/`）。NTRIP クライアントは `ublox_dgnss` 一式の `ntrip_client_node` を使う。接続先は Pi の `~/.config/pixeldepth-rover/ntrip.yaml`（リポジトリに入れない）
    - [ ] 受信機での動作確認（`ros-jazzy-ublox-dgnss` のインストールと udev ルールが先。`pi/README.md`）
@@ -261,6 +262,7 @@ mkdir -p ~/ros2_ws/src && ln -s ~/pixeldepth-rover/pi/ros2_ws/src/* ~/ros2_ws/sr
 ---
 
 ## 変更履歴
+- v0.12（2026-12-24）: スマホの取り付け高さを 0.40 m から約 0.80 m に変更（`hello` の `mount_height_m`、アプリの床推定が受け付ける高さ 0.65〜1.00 m）。実機の統合の結果を追記。メッセージの型は変更なし
 - v0.11（2026-12-24）: 2 つに分かれていた仕様を統合。スマホ側の v0.8（ROS 2 / jros2）と、Pi 側の v0.8〜v0.10（`rover_gnss`、`rover_localization`、`geo_mapper`）をまとめた。メッセージの型は jros2 側の v0.8 から変更なし。スマホ側の v0.8 で抜けていた 9章を戻し、WebSocket の記述を外した。`antenna_to_camera` は `localizer` のパラメータに訂正（6.4）
 - v0.10（2026-12-17）: Pi 側の進捗（屋外の RTK FIX を確認、`geo_mapper` の RTK の軌跡と、障害物・マーカーの地図を実装）。JSON の形式は変更なし
 - v0.9（2026-12-10）: Pi 側に自己位置推定 `rover_localization` を追加（7章、9章）。ENU の原点の決め方を変更（6.2）。JSON の形式は変更なし
