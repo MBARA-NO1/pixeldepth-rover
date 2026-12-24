@@ -20,7 +20,7 @@ import kotlin.math.sqrt
 /** Fixed-mount and detection parameters. Tune these from field data. */
 internal object GroundConfig {
     /** Camera optical centre height above the floor for the fixed mount. */
-    const val MOUNT_HEIGHT_M = 0.40f
+    const val MOUNT_HEIGHT_M = 0.80f
     /** Floor candidates must lie within this band around the mount-height prior. */
     const val FLOOR_PRIOR_BAND_M = 0.15f
     /** Maximum floor tilt accepted by the plane fit. */
@@ -29,8 +29,8 @@ internal object GroundConfig {
     const val RANSAC_INLIER_M = 0.025f
     const val MIN_FLOOR_INLIERS = 40
     /** Accepted camera-height range for a fit (guards against fitting a box top / table). */
-    const val MIN_FIT_CAMERA_HEIGHT_M = 0.25f
-    const val MAX_FIT_CAMERA_HEIGHT_M = 0.60f
+    const val MIN_FIT_CAMERA_HEIGHT_M = MOUNT_HEIGHT_M - 0.15f
+    const val MAX_FIT_CAMERA_HEIGHT_M = MOUNT_HEIGHT_M + 0.20f
     const val FIT_SMOOTHING = 0.3f
     /** A fit older than this falls back to the mount-height prior. */
     const val FIT_TIMEOUT_MS = 3000L
@@ -131,7 +131,7 @@ internal data class LocalCameraPose(
  * Ground-obstacle occupancy map in a gravity-aligned local frame.
  *
  * - The floor is re-fitted on every fresh depth frame with a gravity-constrained RANSAC plane
- *   around the fixed-mount prior (camera 0.40 m above the floor), plus a small local correction grid.
+ *   around the fixed-mount prior (camera MOUNT_HEIGHT_M above the floor), plus a small local correction grid.
  * - Each point is classified as floor / ground obstacle / tall obstacle by its height above the
  *   fitted floor, with a distance-dependent noise threshold.
  * - Free space comes only from floor points that actually hit a cell. There is no 2D ray clearing,
