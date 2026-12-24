@@ -18,7 +18,7 @@
    ros2 launch phone_bridge phone_bridge.launch.py
    ros2 launch rover_localization localization.launch.py mode:=phone    # もう一方の端末
    ```
-3. アプリを開き、「Pi連携」を ON にする。画面に「Pi接続中」と RTK の状態が出る
+3. アプリを開き、「メニュー」の「Pi連携」を ON にする。画面の上に「Pi 接続中」と GPS の状態が出る。記録の開始・停止は、アプリの「モニター」からもできる
 4. ブラウザで `http://<Pi の IP>:8080/` を開き、次を確かめる
    - RTK が FIX（人はアンテナから 2〜3 m 離れる）
    - コンパス（WitMotion）が乱れていない（`disturbed` でない）。乱れていても方位の表示には使われるが、不確かさは 20° になる。金属・モーター・建物から離す

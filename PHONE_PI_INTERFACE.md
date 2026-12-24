@@ -1,4 +1,4 @@
-# スマホ ⇔ Raspberry Pi インターフェース仕様（v0.14）
+# スマホ ⇔ Raspberry Pi インターフェース仕様（v0.15）
 
 Pixel 6a アプリ（Android 側セッション）と Raspberry Pi 5（ROS 2 Jazzy 側セッション）の取り決めです。
 **両セッションはこのファイルだけを共通の前提とします。** 変更したらバージョンを上げ、末尾の変更履歴に書いてください。
@@ -31,7 +31,7 @@ Pixel 6a アプリ（Android 側セッション）と Raspberry Pi 5（ROS 2 Jaz
 - **方式:** ROS 2（DDS）。スマホのアプリ自身が ROS 2 ノード（`pixel_phone`）になり、`/phone/...` のトピックを直接 publish する（v0.8 から。v0.7 までは WebSocket + JSON で、Pi の `phone_bridge` が ROS メッセージに変換していた）
   - スマホ側は [jros2](https://github.com/ihmcrobotics/jros2)（IHMC、Apache-2.0）。Fast-DDS 3.6 を Java から使うライブラリで、ROS 2 のインストールは要らない。Pi 側は ROS 2 Jazzy の既定（`rmw_fastrtps_cpp`）のままでつながる
   - メッセージの型は `phone_interfaces`（`pi/ros2_ws/src/phone_interfaces`）。Android 側はビルド時にここの `.msg` から Java クラスを生成する（`rosmsgs` モジュール）。**型を変えたら、Pi の再ビルドとアプリの再ビルドを両方行う**
-- **ROS_DOMAIN_ID:** 既定は 0。アプリの「Pi連携」ボタンの長押しで変えられる（Pi 側と同じ値にする）
+- **ROS_DOMAIN_ID:** 既定は 0。アプリの「メニュー」で変えられる（Pi 側と同じ値にする）
 - **ネットワーク:** Pi の AP（`192.168.50.1`、SSID `rover-d-link`）か研究室の Wi-Fi。DDS の相手探し（discovery）は UDP マルチキャスト（239.255.0.1、7400 番台のポート）を使う
   - v0.5 までは `192.168.4.1` でしたが、研究室の Wi-Fi（`icee-ds-student`）が `192.168.4.0/24` で、ルーター自体が `192.168.4.1` のため変更しました。Pi が有線などで研究室にもつながっているときにアドレスが重なるのを避けるためです
   - AP の SSID は `rover-d-link`。パスワードはリポジトリに入れず、Pi の `~/.config/pixeldepth-rover/wifi_ap.env` にだけ置きます
@@ -43,7 +43,7 @@ Pixel 6a アプリ（Android 側セッション）と Raspberry Pi 5（ROS 2 Jaz
 
 > Android 側: `INTERNET`、`ACCESS_NETWORK_STATE`、`CHANGE_WIFI_MULTICAST_STATE` 権限。HTTP や WebSocket の通信はなくなったので、cleartext は禁止に戻した（`network_security_config.xml`）。
 >
-> アプリでの操作: 画面下の「Pi連携」をタップで ON/OFF、長押しで ROS_DOMAIN_ID を変更（設定は保存される）。アプリが画面から外れるとノードを閉じ、戻ると作り直します。
+> アプリでの操作: 「メニュー」で Pi連携の ON/OFF と ROS_DOMAIN_ID を変更（設定は保存される）。アプリが画面から外れるとノードを閉じ、戻ると作り直します。
 
 ---
 
@@ -96,6 +96,7 @@ QoS は特記がなければ RELIABLE・VOLATILE・KEEP_LAST 10（rclpy の既�
 | `/phone/geo_transform` | `phone_interfaces/GeoTransform` | Pi → スマホ | 2 Hz（`localizer` が出す） |
 | `/phone/connected` | `std_msgs/Bool` | Pi | 変化時（ラッチ） |
 | `/pi/status` | `phone_interfaces/PiStatus` | Pi → スマホ | 約 1 Hz（`geo_mapper` などが出す） |
+| `/pi/monitor_url` | `std_msgs/String` | Pi → スマホ | latched。Pi の Web モニターの URL（Pi の IPv4 アドレスごとに 1 行）。スマホは自分に近いアドレスを選んで、アプリの中で開く |
 
 座標はすべて `phone_map`（6.1、REP-103: x = 前、y = 左、z = 上）。スマホのローカル座標（x = 右、forward）からの変換はスマホが行う（`x_ros = forward`、`y_ros = −x`。yaw は時計回り → 反時計回り）。
 
@@ -270,6 +271,7 @@ mkdir -p ~/ros2_ws/src && ln -s ~/pixeldepth-rover/pi/ros2_ws/src/* ~/ros2_ws/sr
 ---
 
 ## 変更履歴
+- v0.15（2026-12-24）: `/pi/monitor_url` を追加し、Pi の Web モニターをアプリの中で開けるようにした。既存の型は変更なし
 - v0.14（2026-12-24）: 移動の向きから方位を求める `course` を追加し、軌跡合わせを 2 m から使う（4.8）。`heading_source` の値が 1 つ増えるだけで、型は変更なし
 - v0.13（2026-12-24）: `/phone/geo_transform`（`GeoTransform`）を追加し、スマホの地図を GPS の位置と方位で表示する（4.8）。既存の型は変更なし
 - v0.12（2026-12-24）: スマホの取り付け高さを 0.40 m から約 0.80 m に変更（`hello` の `mount_height_m`、アプリの床推定が受け付ける高さ 0.65〜1.00 m）。実機の統合の結果を追記。メッセージの型は変更なし
