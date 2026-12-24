@@ -2,12 +2,16 @@
 
 Python standard library only (http.server). The page polls /data.json twice a second.
 Values older than 3 s are shown greyed out as stale.
+
+Publishes pi/monitor_url (std_msgs/String, latched): one URL per IPv4 address of the Pi and line,
+so that the phone app can open the page without typing an address.
 """
 import csv
 import io
 import json
 import math
 import os
+import subprocess
 import threading
 import time
 from collections import deque
@@ -46,6 +50,17 @@ def clean(v):
     return v
 
 
+def ipv4_addresses():
+    """IPv4 addresses of this machine, without loopback."""
+    try:
+        out = subprocess.run(['ip', '-j', '-4', 'addr', 'show', 'up'], capture_output=True,
+                             timeout=3, check=True).stdout
+        return [a['local'] for i in json.loads(out) for a in i.get('addr_info', [])
+                if not a['local'].startswith('127.')]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+        return []
+
+
 class MonitorNode(Node):
     def __init__(self):
         super().__init__('monitor')
@@ -65,6 +80,9 @@ class MonitorNode(Node):
         self.create_subscription(PoseStamped, 'localization/pose', self._on_pose, 10)
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(String, 'map/status', self._on_map_status, latched)
+        self._pub_url = self.create_publisher(String, 'pi/monitor_url', latched)
+        self._urls = None
+        self.create_timer(10.0, self._publish_url)      # the address can change with the Wi-Fi
         self._map_cli = {k: self.create_client(Trigger, f'map/{k}') for k in ('start', 'stop')}
         self._map_track = {'path': None, 'offset': 0, 'rows': []}   # cached track.csv
 
@@ -127,6 +145,13 @@ class MonitorNode(Node):
         self._server = ThreadingHTTPServer(('0.0.0.0', self._port), Handler)
         threading.Thread(target=self._server.serve_forever, daemon=True).start()
         self.get_logger().info(f'monitor on http://0.0.0.0:{self._port}/')
+        self._publish_url()
+
+    def _publish_url(self):
+        urls = '\n'.join(f'http://{a}:{self._port}/' for a in ipv4_addresses())
+        if urls and urls != self._urls:
+            self._urls = urls
+            self._pub_url.publish(String(data=urls))
 
     def _store(self, key, msg):
         with self._lock:
