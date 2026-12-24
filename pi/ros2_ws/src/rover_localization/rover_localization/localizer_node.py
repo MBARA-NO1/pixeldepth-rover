@@ -58,7 +58,7 @@ class LocalizerNode(Node):
             traj_min_span_m=p('trajectory_min_span_m', 5.0).value,
             traj_window_s=p('trajectory_window_s', 120.0).value,
             pos_max_hacc_m=p('position_max_hacc_m', 10.0).value,
-            pos_tau_s=p('position_tau_s', 10.0).value,
+            unfixed_min_sigma_m=p('unfixed_min_sigma_m', 1.5).value,
             compass_tau_s=p('compass_tau_s', 10.0).value,
         )
         self._use_witmotion = p('use_witmotion', True).value
@@ -77,6 +77,7 @@ class LocalizerNode(Node):
         self._epoch = None
         self._aligner = Aligner(self._params)
         self._gnss_status = None
+        self._held_fix = None      # waits for the gnss/status of the same epoch (RTK state)
         self._last_log = 0.0
         self._last_pi_status = 0.0
 
@@ -193,10 +194,20 @@ class LocalizerNode(Node):
         else:
             hacc = self._fallback_hacc
         e, n, u = self._frame.to_enu(msg.latitude, msg.longitude, msg.altitude)
-        self._aligner.add_gnss(stamp_s(msg.header.stamp), e, n, u, hacc)
+        fix = (stamp_s(msg.header.stamp), e, n, u, hacc)
+        gs = self._gnss_status
+        if gs is None or time.monotonic() - gs[1] > 3.0:
+            self._aligner.add_gnss(*fix)     # driver without gnss/status: hacc is all there is
+        elif stamp_s(gs[0].header.stamp) == fix[0]:
+            self._aligner.add_gnss(*fix, fixed=gs[0].rtk == 'fixed')
+        else:
+            self._held_fix = fix
 
     def _on_gnss_status(self, msg):
         self._gnss_status = (msg, time.monotonic())
+        if self._held_fix is not None and self._held_fix[0] == stamp_s(msg.header.stamp):
+            self._aligner.add_gnss(*self._held_fix, fixed=msg.rtk == 'fixed')
+            self._held_fix = None
 
     def _publish_datum(self):
         d = NavSatFix()

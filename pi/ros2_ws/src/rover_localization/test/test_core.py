@@ -134,7 +134,7 @@ def test_float_gnss_not_used_for_trajectory():
     assert math.isnan(sol.theta_trajectory)
     assert sol.heading_source == 'phone_compass'
     assert sol.state == 'ok'
-    assert sol.position_sigma == pytest.approx(1.5)
+    assert 1.5 <= sol.position_sigma < 1.7      # hacc + travel since the last fix
 
 
 def test_vio_only_keeps_position():
@@ -197,3 +197,57 @@ def test_display_transform_provisional_and_missing():
     drive(al, 20, compass=('phone_compass', 0.0, 10.0), path='still')
     theta, _sigma, _e, _n, from_gnss = al.display_transform()
     assert not from_gnss and theta == al.solution.theta
+
+
+def wander(al, seconds, fixed, t0=0.0, speed=0.0, hacc=0.05, rate=0.07):
+    """GNSS wandering east at `rate` m/s while the VIO drives forward at `speed`."""
+    for k in range(int(seconds * 10)):
+        t = t0 + k / 10.0
+        f = speed * (t - t0)
+        al.add_vio(t, 0.0, f, 0.4, 0.0)
+        al.add_compass('witmotion', t, 0.0, 5.0)
+        if k % 10 == 0:
+            al.add_gnss(t, rate * (t - t0), f, 0.0, hacc, fixed=fixed)
+        if k % 5 == 0:
+            al.solve(t)
+    return al.solve(t0 + seconds)
+
+
+def test_float_wander_does_not_move_a_standing_camera():
+    al = Aligner()
+    sol = wander(al, 60, fixed=False)      # 4 m of wander with a claimed 5 cm
+    assert math.hypot(sol.t_e, sol.t_n) < 0.05
+    assert sol.state == 'ok' and sol.position_sigma >= 1.5
+
+
+def test_fix_corrects_at_once_after_float():
+    al = Aligner()
+    wander(al, 20, fixed=False)
+    for k in range(3):
+        al.add_vio(21.0 + k, 0.0, 0.0, 0.4, 0.0)
+        al.add_compass('witmotion', 21.0 + k, 0.0, 5.0)
+        al.add_gnss(21.0 + k, 3.0, -2.0, 0.0, 0.02, fixed=True)
+        sol = al.solve(21.0 + k)
+    assert (sol.t_e, sol.t_n) == pytest.approx((3.0, -2.0), abs=0.01)
+    assert sol.position_sigma < 0.05
+
+
+def test_float_gives_no_trajectory_heading_but_position_follows_vio():
+    al = Aligner()
+    sol = wander(al, 30, fixed=False, speed=0.5)
+    assert math.isnan(sol.theta_trajectory)
+    e, n, _u, _h = al.to_world(0.0, 15.0, 0.4, 0.0)
+    assert n == pytest.approx(15.0, abs=0.1) and abs(e) < 1.5   # GNSS: 2.1
+
+
+def test_missed_movement_restarts_from_gnss():
+    al = Aligner()
+    wander(al, 10, fixed=False, rate=0.0)
+    for k in range(400):
+        t = 10.0 + k / 10.0
+        al.add_vio(t, 0.0, 0.0, 0.4, 0.0)
+        al.add_compass('witmotion', t, 0.0, 5.0)
+        if k % 10 == 0:
+            al.add_gnss(t, 25.0, 0.0, 0.0, 2.0, fixed=False)
+            sol = al.solve(t)
+    assert sol.t_e == pytest.approx(25.0, abs=0.1)

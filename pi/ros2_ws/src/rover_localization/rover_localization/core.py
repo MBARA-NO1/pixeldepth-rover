@@ -13,13 +13,13 @@ One Aligner holds one map_epoch: make a new one when the epoch changes.
 
 Heading (theta) sources, combined by inverse variance:
 - "trajectory": the RTK track of the camera (antenna + lever arm) fitted to the VIO track
-  (2D rotation + translation). Needs good GNSS (traj_max_hacc_m) and some travel (traj_min_span_m).
+  (2D rotation + translation). Needs RTK FIX (traj_max_hacc_m) and some travel (traj_min_span_m).
   Once found it is kept, with a slowly growing uncertainty, when the rover stops.
 - compasses ("witmotion", "phone_compass"): each observation gives theta = heading - vio_yaw;
   each source is a circular exponential average. When the trajectory is available, a compass
   that disagrees by more than gate_sigma is left out.
-Translation: weighted mean of (camera ENU - R(theta) p_vio) over recent GNSS samples, weights
-exp(-age / pos_tau_s) / h_acc^2. Without new GNSS the last translation is kept (VIO dead reckoning).
+Translation: the camera position is carried by the VIO and corrected by GNSS: at once with RTK FIX,
+weakly and only after some travel without it (see Aligner._update_position).
 """
 import math
 from bisect import bisect_left
@@ -62,9 +62,13 @@ class Params:
     traj_min_pairs: int = 10
     traj_hold_drift_deg_per_min: float = 1.0
     gate_sigma: float = 3.0
-    pos_window_s: float = 30.0
-    pos_tau_s: float = 10.0
     pos_max_hacc_m: float = 10.0
+    # Without RTK FIX the position wanders by metres, slowly, and hAcc can claim 5 cm meanwhile
+    unfixed_min_sigma_m: float = 1.5
+    unfixed_step_m: float = 1.0       # VIO travel between two unfixed corrections
+    unfixed_weight: float = 0.1       # their errors are correlated: weaker than sigma suggests
+    pos_reset_m: float = 10.0         # further off than this (and 3 sigma) for pos_reset_n fixes:
+    pos_reset_n: int = 30             # start again from GNSS
     gnss_timeout_s: float = 3.0       # older than this: state "vio_only"
     vio_drift_frac: float = 0.02      # position uncertainty added per metre travelled without GNSS
     vio_timeout_s: float = 3.0        # no VIO for this long: state "waiting_phone"
@@ -157,6 +161,7 @@ class Pair:
     n: float
     u: float
     hacc: float
+    fixed: bool = True
 
 
 @dataclass
@@ -188,7 +193,10 @@ class Aligner:
         self.pairs = deque()
         self._pending = deque()
         self._held_traj = None     # (t, theta, sigma) of the last trajectory fit
-        self._last_fix = None      # (r, f, position sigma, t) of the last GNSS sample used
+        self._new_pairs = deque(maxlen=30)   # not yet used for the position
+        self._pos = None           # camera (e, n, u), VIO (r, f, z) there, sigma, t of the last GNSS
+        self._unfixed_at = None    # VIO (r, f) of the last unfixed correction
+        self._far = 0              # consecutive GNSS samples far from the estimate
         self.solution = Solution()
 
     # ---- inputs ------------------------------------------------------------------------------
@@ -208,22 +216,25 @@ class Aligner:
         self.compasses[source].add(t, wrap180(camera_heading_deg - vio_yaw_deg), sigma_deg)
         return True
 
-    def add_gnss(self, t, e, n, u, hacc):
-        """Antenna ENU position. Paired with VIO once the VIO track covers t (see process)."""
+    def add_gnss(self, t, e, n, u, hacc, fixed=True):
+        """Antenna ENU position. Paired with VIO once the VIO track covers t (see process).
+        fixed: RTK FIX, i.e. hacc can be trusted."""
         if math.isfinite(hacc) and hacc > 0:
-            self._pending.append((t, e, n, u, hacc))
+            self._pending.append((t, e, n, u, hacc, fixed))
 
     def _pair_pending(self, now):
         last = self.vio.last_t
         while self._pending:
-            t, e, n, u, hacc = self._pending[0]
+            t, e, n, u, hacc, fixed = self._pending[0]
             if last is not None and t > last and now - t < self.p.gnss_pair_wait_s:
                 break   # VIO for this time may still come
             self._pending.popleft()
             s = self.vio.at(t, self.p.vio_max_extrap_s)
             if s is not None:
-                self.pairs.append(Pair(t, s[0], s[1], s[2], s[3], e, n, u, hacc))
-        keep = max(self.p.traj_window_s, self.p.pos_window_s)
+                pair = Pair(t, s[0], s[1], s[2], s[3], e, n, u, hacc, fixed)
+                self.pairs.append(pair)
+                self._new_pairs.append(pair)
+        keep = self.p.traj_window_s
         while self.pairs and self.pairs[0].t < now - keep:
             self.pairs.popleft()
 
@@ -246,7 +257,8 @@ class Aligner:
     def _trajectory(self, now, theta_guess):
         """(theta, sigma, span) from the RTK track vs the VIO track; theta None if not enough."""
         pts = [p for p in self.pairs
-               if now - p.t <= self.p.traj_window_s and p.hacc <= self.p.traj_max_hacc_m]
+               if p.fixed and now - p.t <= self.p.traj_window_s
+               and p.hacc <= self.p.traj_max_hacc_m]
         if len(pts) < 2:
             return None, None, 0.0
         r = np.array([p.r for p in pts])
@@ -274,6 +286,49 @@ class Aligner:
         noise = max(rms, float(np.average(hacc, weights=w)))
         sigma = math.degrees(math.atan2(noise, spread))
         return wrap180(theta), sigma, span
+
+    def _drift(self, theta_sigma):
+        """Position uncertainty per metre of VIO travel."""
+        return self.p.vio_drift_frac + math.radians(theta_sigma)
+
+    def _update_position(self, theta, theta_sigma):
+        """Camera position: carried by the VIO motion, corrected by GNSS. RTK FIX corrects it at
+        once. Other fixes set it at first, then only when they are clearly more accurate than the
+        estimate or after unfixed_step_m of travel, so it does not follow the wander of the GNSS
+        while the camera stands still. False while there is no position."""
+        while self._new_pairs:
+            p = self._new_pairs.popleft()
+            if p.hacc > self.p.pos_max_hacc_m:
+                continue
+            e, n, u = (float(a[0]) for a in self._camera_enu([p], theta))
+            meas, here = (e, n, u), (p.r, p.f, p.z)
+            sigma = p.hacc if p.fixed else max(p.hacc, self.p.unfixed_min_sigma_m)
+            if self._pos is None:
+                self._pos, self._unfixed_at = (meas, here, sigma, p.t), here
+                continue
+            (pe, pn, pu), (r0, f0, z0), s0, _t = self._pos
+            de, dn = rotate(theta, p.r - r0, p.f - f0)
+            pred = (pe + de, pn + dn, pu + p.z - z0)
+            s = s0 + math.hypot(p.r - r0, p.f - f0) * self._drift(theta_sigma)
+            off = math.hypot(e - pred[0], n - pred[1])
+            far = off > max(self.p.pos_reset_m, 3.0 * math.hypot(s, sigma))
+            self._far = self._far + 1 if far else 0
+            if self._far >= self.p.pos_reset_n:      # the VIO missed a movement
+                self._pos, self._unfixed_at, self._far = (meas, here, sigma, p.t), here, 0
+                continue
+            k = s * s / (s * s + sigma * sigma)
+            if not p.fixed and sigma >= 0.7 * s:
+                if math.hypot(p.r - self._unfixed_at[0], p.f - self._unfixed_at[1]) \
+                        < self.p.unfixed_step_m:
+                    k = 0.0
+                else:
+                    k *= self.p.unfixed_weight
+            if k > 0:
+                pred = tuple(a + k * (b - a) for a, b in zip(pred, meas))
+                s = max(math.sqrt(1.0 - k) * s, min(s, sigma))
+                self._unfixed_at = here
+            self._pos = (pred, here, s, p.t)
+        return self._pos is not None
 
     # ---- solve -------------------------------------------------------------------------------
     def solve(self, now):
@@ -318,38 +373,16 @@ class Aligner:
             sol.heading_source = '+'.join(cands)
 
         # translation
-        use = [p for p in self.pairs
-               if now - p.t <= self.p.pos_window_s and p.hacc <= self.p.pos_max_hacc_m]
         if not math.isfinite(sol.theta):
             sol.state = 'waiting_heading' if self.pairs else 'waiting_gnss'
-        elif use:
-            e, n, u = self._camera_enu(use, sol.theta)
-            r = np.array([p.r for p in use])
-            f = np.array([p.f for p in use])
-            z = np.array([p.z for p in use])
-            hacc = np.array([p.hacc for p in use])
-            age = now - np.array([p.t for p in use])
-            w = np.exp(-np.maximum(age, 0.0) / self.p.pos_tau_s) / np.maximum(hacc, 0.01) ** 2
-            de, dn = rotate(sol.theta, r, f)
-            sol.t_e = float(np.average(e - de, weights=w))
-            sol.t_n = float(np.average(n - dn, weights=w))
-            sol.t_u = float(np.average(u - z, weights=w))
-            sol.position_sigma = math.sqrt(float(np.average(hacc ** 2, weights=w)))
-            sol.gnss_age = max(0.0, now - use[-1].t)
-            sol.state = 'ok' if sol.gnss_age <= self.p.gnss_timeout_s else 'vio_only'
-            self._last_fix = (use[-1].r, use[-1].f, sol.position_sigma, use[-1].t)
-        elif self._last_fix is not None and math.isfinite(prev.t_e):
-            # no recent GNSS: keep the translation, re-anchored for the new theta at the last fix
-            r0, f0, sigma0, t0 = self._last_fix
-            ae, an = rotate(prev.theta, r0, f0)
-            be, bn = rotate(sol.theta, r0, f0)
-            sol.t_e, sol.t_n, sol.t_u = prev.t_e + ae - be, prev.t_n + an - bn, prev.t_u
+        elif self._update_position(sol.theta, sol.theta_sigma):
+            (pe, pn, pu), (r0, f0, z0), sigma, t0 = self._pos
+            de, dn = rotate(sol.theta, r0, f0)
+            sol.t_e, sol.t_n, sol.t_u = pe - de, pn - dn, pu - z0
             _t, r1, f1, _z, _y = self.vio.latest()
-            moved = math.hypot(r1 - r0, f1 - f0)
-            sol.position_sigma = sigma0 + moved * (self.p.vio_drift_frac
-                                                    + math.radians(sol.theta_sigma))
-            sol.gnss_age = now - t0
-            sol.state = 'vio_only'
+            sol.position_sigma = sigma + math.hypot(r1 - r0, f1 - f0) * self._drift(sol.theta_sigma)
+            sol.gnss_age = max(0.0, now - t0)
+            sol.state = 'ok' if sol.gnss_age <= self.p.gnss_timeout_s else 'vio_only'
         else:
             sol.state = 'waiting_gnss'
         self.solution = sol
