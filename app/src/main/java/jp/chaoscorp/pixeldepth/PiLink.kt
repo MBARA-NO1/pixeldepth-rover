@@ -51,6 +51,7 @@ internal class PiLink(
     private val connectivity = appContext.getSystemService(ConnectivityManager::class.java)
     private val wifiManager = appContext.getSystemService(WifiManager::class.java)
     private var multicastLock: WifiManager.MulticastLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
     @Volatile private var wifiNetwork: Network? = null
     private var wifiCallbackRegistered = false
     private val wifiCallback = object : ConnectivityManager.NetworkCallback() {
@@ -322,9 +323,15 @@ internal class PiLink(
     private fun acquireMulticastLock() {
         if (multicastLock?.isHeld == true) return
         multicastLock = wifiManager.createMulticastLock("pixeldepth-dds").apply { setReferenceCounted(false); acquire() }
+        // Wi-Fi power save delays the Pi's packets; this mode works while the app is on screen.
+        @Suppress("DEPRECATION")
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) WifiManager.WIFI_MODE_FULL_LOW_LATENCY else WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        wifiLock = wifiManager.createWifiLock(mode, "pixeldepth-dds").apply { setReferenceCounted(false); acquire() }
     }
 
     private fun releaseMulticastLock() {
+        wifiLock?.let { if (it.isHeld) it.release() }
+        wifiLock = null
         try { multicastLock?.release() } catch (_: RuntimeException) {}
         multicastLock = null
     }
