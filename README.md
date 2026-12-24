@@ -13,7 +13,7 @@
 
 > **スマホとPiの通信は [PHONE_PI_INTERFACE.md](PHONE_PI_INTERFACE.md) で取り決め直しました**（2026-12-04、v0.8 で 2026-12-10 に再変更）。rosbridge（9090番）ではなく、スマホのアプリ自身が [jros2](https://github.com/ihmcrobotics/jros2) で ROS 2 ノードになり、`/phone/pose` などを直接出します（v0.7 までは Pi の `phone_bridge` が WebSocket で受けていました）。時刻のオフセットは Pi 側の `phone_bridge` が推定します。この README の1〜4章にある rosbridge、`/phone/odom`・`/phone/imu`、`sand_mapper_*` の記述は当初の案です。通信と座標の決まりは仕様書が優先します。
 
-### 進捗（2026-12-24 時点、仕様 v0.12）
+### 進捗（2026-12-24 時点、仕様 v0.13）
 
 | 項目 | 状態 |
 |---|---|
@@ -218,6 +218,7 @@ Androidでは、時刻合わせに使うNTPサーバーを自由に指定でき�
 ### Phase 3：センサー統合
 当初の `robot_localization` の案は、自作の `rover_localization` に置き換えました（スマホの VIO が連続した自己位置を出すので、`phone_map` → ENU の変換だけを推定します。仕様書 6.3）。
 - [x] `localizer`：スマホの VIO、GNSS、コンパス 2 種類を統合する（実機 3 つの同時動作は静止状態で確認、2026-12-24）
+- [x] スマホの地図を、GPS の位置と方位（北が上）で表示する（仕様書 4.8。方位が決まった後の表示は模擬信号で確認）
 - [ ] RTK FIX で 5 m 以上走り、軌跡合わせ（`trajectory`）で方位が決まることを実機で確かめる
 - [ ] WitMotion が `disturbed` になる原因を調べる（2026-12-24 は磁場の大きさが校正時の 1.24 倍。ローバーに載せた状態で校正し直すか、置き場所を変える）
 - [ ] `antenna_to_camera`、`mount_yaw_deg`、カメラの高さを実測して設定する

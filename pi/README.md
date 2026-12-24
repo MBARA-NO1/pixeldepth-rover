@@ -2,7 +2,7 @@
 
 スマホとの取り決めは `../PHONE_PI_INTERFACE.md` だけです。この下は、その 9 章の作業項目の実装です。
 
-## 進捗（2026-12-24 時点、仕様書 v0.12 の 9 章）
+## 進捗（2026-12-24 時点、仕様書 v0.13 の 9 章）
 
 | 項目 | 内容 | 状態 |
 |---|---|---|
@@ -97,6 +97,7 @@ ros2 launch rover_localization localization.launch.py gnss:=false   # GNSS は r
 | `/localization/status` | `rover_interfaces/LocalizationStatus` | 状態、方位の出どころ（`heading_source`）、各方位の値、不確かさ |
 | `/localization/datum` | `sensor_msgs/NavSatFix` | ENU の原点（latched） |
 | `/pi/status` | `phone_interfaces/PiStatus` | スマホの画面に出す RTK の状態など |
+| `/phone/geo_transform` | `phone_interfaces/GeoTransform` | スマホの地図を GPS の位置と方位で表示するための変換（仕様書 4.8、2 Hz） |
 | tf `enu` → `phone_map` | | `geo_mapper` で障害物やマーカーを変換するときに使う |
 
 `state`: `waiting_phone`（スマホの pose が来ない）→ `waiting_gnss` → `waiting_heading` → `ok`（GNSS が 3 秒以内）/ `vio_only`
@@ -133,7 +134,7 @@ GeoJSON と info.json は 5 秒ごとに書き直し、CSV と一緒に SD カ�
 - サービスでも操作できます: `ros2 service call /map/start std_srvs/srv/Trigger`、`/map/stop`。状態は `/map/status`（`std_msgs/String` の JSON、latched）
 - 緯度経度の分解能は NAV-PVT の 1e-7°（約 1 cm）
 
-テスト: `cd src/rover_localization && python3 -m pytest test`（ROS なしで動く 46 件）
+テスト: `cd src/rover_localization && python3 -m pytest test`（ROS なしで動く 48 件）
 
 ## GNSS と NTRIP（仕様書 9 章 項目 3）
 
