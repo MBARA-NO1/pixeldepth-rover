@@ -13,15 +13,16 @@
 
 > **スマホとPiの通信は [PHONE_PI_INTERFACE.md](PHONE_PI_INTERFACE.md) で取り決め直しました**（2026-12-04、v0.8 で 2026-12-10 に再変更）。rosbridge（9090番）ではなく、スマホのアプリ自身が [jros2](https://github.com/ihmcrobotics/jros2) で ROS 2 ノードになり、`/phone/pose` などを直接出します（v0.7 までは Pi の `phone_bridge` が WebSocket で受けていました）。時刻のオフセットは Pi 側の `phone_bridge` が推定します。この README の1〜4章にある rosbridge、`/phone/odom`・`/phone/imu`、`sand_mapper_*` の記述は当初の案です。通信と座標の決まりは仕様書が優先します。
 
-### 進捗（2026-12-10 時点、仕様 v0.8）
+### 進捗（2026-12-24 時点、仕様 v0.11）
 
 | 項目 | 状態 |
 |---|---|
 | Androidアプリ：Pi連携（仕様書 8章） | 実装済み。v0.8 で jros2（ROS 2）に置き換え、実機と Pi（rover-d、研究室の Wi-Fi）で確認済み（2026-12-10） |
 | Pi：`phone_interfaces`・`phone_bridge`（仕様書 9章 項目1の一部） | 実装済み。v0.8 で `phone_bridge` は時刻同期と生存確認だけになった。ダミーのスマホ（9章 項目2）、自動テスト、実機のスマホ（研究室の Wi-Fi 経由）で確認済み。詳細は [pi/README.md](pi/README.md) |
-| Pi：`geo_mapper`（9章 項目1の残り） | 未着手 |
+| Pi：`rover_localization`・`geo_mapper`（9章 項目1の残り） | 実装済み。RTK の軌跡は屋外で確認。障害物・マーカーの地図はダミーのスマホ（WebSocket 版）でのみ確認。**jros2 のアプリとの組み合わせは未確認** |
 | Pi：Wi-Fiアクセスポイント（9章 項目5、`192.168.50.1`） | 切り替えスクリプトと戻す手順は用意済み。**まだ切り替えていません**（研究室の Wi-Fi 以外の経路がないため） |
-| Pi：RTK（`ublox_dgnss`・`ntrip_client`）、chrony（9章 項目3〜4） | 未着手 |
+| Pi：RTK（9章 項目3） | `f9p_gnss`（`rover_localization`）で屋外の RTK FIX を確認済み（2026-12-17）。`ublox_dgnss` 用の launch は作成済みで、受信機での確認はまだ |
+| Pi：chrony（9章 項目4） | 未着手 |
 
 ---
 
